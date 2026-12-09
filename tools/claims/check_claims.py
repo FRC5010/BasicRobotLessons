@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 KINDS = {'api', 'behaviour', 'number'}
 CRITICALITIES = {'C1', 'C2', 'C3'}
 LIBRARIES = {'wpilib', 'commandsv3', 'gradlerio', 'wpilib-tools', 'phoenix6', 'advantagekit',
-             'limelightlib', 'bline'}
+             'limelightlib', 'bline', 'photonlib'}
 REQUIRED = ('id', 'kind', 'library', 'criticality', 'statement', 'evidence', 'measured_on')
 OPTIONAL = ('test', 'unit', 'range', 'wording', 'measured', 'method', 'note', 'figure')
 NUMBER_ONLY = ('unit', 'range', 'wording')

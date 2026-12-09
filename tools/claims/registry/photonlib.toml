@@ -1,0 +1,53 @@
+# Claims about PhotonLib (object detection, Lesson 34). It has no release for this alpha; the
+# lessons use its dev builds through the moving JSON in tools/lib/v3-lessons.sh, so every claim
+# here names the dev build it was checked on. Format: tools/claims/README.md.
+
+[[claim]]
+id = "photonlib.dev-builds-for-alpha"
+kind = "api"
+library = ["photonlib"]
+criticality = "C1"
+statement = "PhotonLib has no release for WPILib 2027 alpha-8 (its last 2027 release, v2027.0.0-alpha-2, declares wpilibYear 2027_alpha5), but its dev builds since commit 4b8d9b50 (2026-11-01, 'alpha 8') are built against 2027.0.0-alpha-8 with wpilibYear 2027_alpha7, and Lessons 0-34 build and run with one."
+evidence = "maven.photonvision.org releases and snapshots listings for photonlib-java (2026-12-09); the releases JSON's wpilibYear 2027_alpha5; PhotonVision build.gradle at aa1e0778 (wpilibVersion 2027.0.0-alpha-8, wpilibYear 2027_alpha7); verify-lessons-v3.sh 34 with dev-v2027.0.0-alpha-2-106-gaa1e0778"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "SOURCE"
+
+[[claim]]
+id = "photonlib.dev-build-moving-json"
+kind = "api"
+library = ["photonlib"]
+criticality = "C2"
+statement = "PhotonVision publishes one vendordep JSON for its dev builds, snapshots/org/photonvision/photonlib-json/1.0/photonlib-json-1.0.json, and overwrites it with every dev build, so the link always gives the newest one; the dev builds' jars stay in the snapshots repo under their own versions."
+evidence = "photon-lib/build.gradle at aa1e0778 (the vendorjson publication's version is fixed at 1.0); the served file named dev-v2027.0.0-alpha-2-106-gaa1e0778 on 2026-12-09 and matched the template filled with that version; the snapshots repo lists photonlib-java versions back to 2024"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "SOURCE"
+
+[[claim]]
+id = "photonlib.requires-cameraserver-apriltag"
+kind = "behaviour"
+library = ["photonlib", "gradlerio"]
+criticality = "C1"
+statement = "PhotonLib's vendordep requires WPILib's CameraServer and AprilTag vendordeps; with CameraServer.json missing the build fails before compiling, with 'You need to install the CameraServer vendordep from WPILib!'."
+evidence = "photonlib.json.in at aa1e0778 ('requires' both uuids); measured 2026-12-09: the Lesson 34 sandbox with CameraServer.json removed failed at WPIPlugin with 'Conflicting Vendor Dependency 19049c8a-... Reason: You need to install the CameraServer vendordep from WPILib!'"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "RIG"
+
+[[claim]]
+id = "photonlib.three-arg-target-is-a-tag"
+kind = "api"
+library = ["photonlib"]
+criticality = "C1"
+statement = "VisionTargetSim(Pose3d, TargetModel, int) makes a fiducial (AprilTag) target with that ID and object-detection class -1, which object detection never reports; VisionTargetSim(Pose3d, TargetModel, int, float) makes an object-detection target with that class and confidence."
+evidence = "photon-lib VisionTargetSim.java at aa1e0778 (constructors and javadoc: 'if -1 it will not be detected by object detection'); javap of photonlib-java dev-v2027.0.0-alpha-2-106-gaa1e0778"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "SOURCE"
+
+[[claim]]
+id = "photonlib.sim-pitch-differs-from-real"
+kind = "behaviour"
+library = ["photonlib"]
+criticality = "C1"
+statement = "PhotonCameraSim reports a target's pitch as atan(pixel y offset / fy) (SimCameraProperties.getPixelRot, 'naively computed'), while a real PhotonVision pipeline (TargetCalculations.calculateYawPitch) uses atan(y offset / (fy / cos(yaw))); off the image's centre line the two differ, and tan(real) = tan(sim) x cos(yaw)."
+evidence = "photon-lib PhotonCameraSim.java and SimCameraProperties.java, photon-core TargetCalculations.java at aa1e0778; measured: with the conversion the Lesson 34 detector is within 1.03 cm at 3 m and 1.5 m to the side, without it 66-67 cm"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "SOURCE"

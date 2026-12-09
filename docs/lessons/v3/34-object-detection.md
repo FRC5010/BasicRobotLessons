@@ -1,82 +1,112 @@
 # Lesson 34 — Going to get something you just saw
 
-**Goal:** Let the robot find a game piece with its camera, work out where on the
-field it actually is, drive there, and pick it up — with no target picked in
-advance.
+**Goal:** Let the robot find a game piece with a camera, work out where on the
+field it is, drive there and pick it up, with no target chosen in advance.
 
 **New Java concepts**
-- **`Command.requiring(...).executing(...)`** — a command that decides what
-  it's actually going to do the moment it starts, rather than when it was
-  written. You declare the Mechanisms it will need up front; the body itself
-  is built and run later.
+- **`Command.requiring(...).executing(...)`**: a command that works out what
+  it will do when it starts, not when it's built. You name the mechanisms it
+  needs up front, because the scheduler can't read them off commands that
+  don't exist yet.
 
 **New robot concepts**
-- **Object detection** — `getDetectedObjectClassID()` and
-  `getDetectedObjectConfidence()`, and why a class ID is a number you agree
-  with your model about
-- **Bearing to field pose** — a detection is a pair of angles; turning it into
-  a place requires knowing where you are
-- **Choosing a target** when there's more than one
-- **What to do when the thing you were driving to disappears**
+- **Object detection**: a model that reports a class ID, a confidence and two
+  angles for each thing it finds
+- **From two angles to a place on the field**: a line of sight, followed down
+  to the floor
+- **A sighting's shelf life**, and choosing a target when there's more than one
+- **One simulated world** that two simulated sensors share
 
 ---
 
 ## 1. A target you can't pick in advance
 
 Everything the robot has driven to so far, you knew about before the match.
+Lesson 26's scoring pose is typed into `Constants`, and Lesson 17's paths were
+drawn while you sat at a laptop.
 
-Lesson 26's scoring pose was typed into `Constants`. Even the two-stage
-handoff between `driveToPose` and `alignToPose` was aimed at a place you
-picked while sitting at a laptop.
+Game pieces don't work like that. They start in known places, and a few
+seconds into a match they're wherever the robots have knocked them. An auto
+that drives to where a piece was *supposed* to be spends its fifteen seconds
+intaking carpet.
 
-Game pieces don't work like that. They start in known places and then,
-roughly four seconds into the match, they are wherever twelve robots have
-knocked them. An auto that drives to where a piece was supposed to be is an
-auto that spends fifteen seconds intaking floor.
-
-So the robot needs to look, decide, and drive — during the match, based on
-something nobody knew when the code was written. Every piece of that exists
-already: Lesson 15 put a camera behind an IO layer, Lesson 26 taught you to
-drive to an exact pose, and Lesson 20 built the intake. What's missing is the
-part where the camera says *there's one over there* and the code believes it
-enough to act.
+So the robot has to look, decide and drive, during the match, based on
+something nobody knew when the code was written. Most of that already exists:
+Lesson 15 put a camera behind an IO layer, Lesson 26 drives to any pose you
+hand it, and Lesson 24's superstructure runs the intake on request. What's
+missing is the part where a camera says *there's one over there* and the code
+believes it enough to act.
 
 ---
 
-## 2. What a detection actually is
+## 2. Install PhotonLib
 
-A detection pipeline is not the tag pipeline from Lesson 15. Tags are known
-objects at known places, so seeing one tells you where *you* are. A detection
-model doesn't know the field at all — it draws a box around something it
-thinks it recognises and reports four things:
+The tag cameras are Limelights. For finding game pieces you'll use a second
+camera running **PhotonVision**, and its library, **PhotonLib**.
 
-- **A class ID.** An integer. Which of the things it was trained to find this
+PhotonLib hasn't released a version for the WPILib alpha this course runs on.
+PhotonVision does publish a **dev build** every time its code changes, and
+those are built for this alpha. <!-- claim: photonlib.dev-builds-for-alpha -->
+Same ritual as Lesson 15 (Ctrl+Shift+P → **WPILib: Manage Vendor Libraries** →
+**Install new library (online)**), with this link:
+
+```
+https://maven.photonvision.org/snapshots/org/photonvision/photonlib-json/1.0/photonlib-json-1.0.json
+```
+
+> **This link is the opposite of Lesson 15's advice, on purpose.** PhotonVision
+> rewrites that one file with every dev build, so it always gives you the
+> newest. <!-- claim: photonlib.dev-build-moving-json --> That's the price of
+> using a library before its release: if Lesson 34 stops building one day and
+> nothing in your code changed, a new dev build is the first suspect. Once
+> PhotonLib ships a release for this alpha, it'll be in WPILib's list like any
+> other library, pinned to a version.
+
+PhotonLib leans on two parts of WPILib that, on this alpha, come as vendor
+libraries of their own: **CameraServer** and **AprilTag**. Install both the
+same way, by URL:
+
+```
+https://raw.githubusercontent.com/wpilibsuite/allwpilib/v2027.0.0-alpha-8/cameraserver/CameraServer.json
+```
+
+```
+https://raw.githubusercontent.com/wpilibsuite/allwpilib/v2027.0.0-alpha-8/apriltag/AprilTag.json
+```
+
+Leave one out and the build stops before it compiles anything, with *You need
+to install the CameraServer vendordep from WPILib!* (or the AprilTag one).
+<!-- claim: photonlib.requires-cameraserver-apriltag -->
+
+Rebuild to confirm: `./gradlew build`.
+
+---
+
+## 3. What a detection is
+
+A detection model isn't the tag pipeline from Lesson 15. A tag is a known
+object at a known place, so seeing one tells you where *you* are. A detection
+model doesn't know the field at all. It draws a box around something it was
+trained to recognise and reports four things about it:
+
+- **A class ID.** A number saying which of the things it was trained on this
   is.
-- **A confidence.** How sure it is, 0 to 1.
-- **A yaw and a pitch.** Where in the camera's view the box sits.
+- **A confidence.** How sure it is, from 0 to 1.
+- **A yaw and a pitch.** How far right and how far up the box sits from the
+  middle of the image, as angles.
 
-That's all. No distance, no position, no idea what it's looking at beyond a
-number. Turning it into something useful is entirely your job, and that's the
-lesson.
+That's all. No distance, no position. Turning that into something useful is
+your job, and it's most of this lesson.
 
-Start with the two constants that make the number mean something.
+Start with the constants.
 
-**Add to `VisionConstants` in `Constants.java`, below the back camera:**
+**Add to `VisionConstants` in `Constants.java`, below `kSimMaxRangeMeters`:**
 
 ```java
     // --- Object detection ---------------------------------------------------
-    // A detection model reports what it saw as a number, and this pair is the
-    // entire mapping between that number and what it means. There is no
-    // standard class ID — it's the index of a class in the model YOU trained,
-    // so on a real robot this constant is whatever your model emits.
-    public static final String kGamePieceType = "Fuel";
-    public static final int kGamePieceClassId = 0;
-
-    /** A Fuel is a 15 cm ball, so its middle sits 8 cm off the floor. */
-    public static final Distance kGamePieceDiameter = Meters.of(0.15);
-    public static final Distance kGamePieceHeight = Meters.of(0.08);
-
-    public static final String kObjectCameraName = "Objects";
+    // The detection camera runs PhotonVision. Its name must match the one set
+    // in PhotonVision's web UI.
+    public static final String kObjectCameraName = "objects";
     /**
      * The detection camera, tilted down so it can see the floor in front of
      * the robot. Positive pitch here points the camera DOWN.
@@ -85,15 +115,33 @@ Start with the two constants that make the number mean something.
         new Translation3d(0.3, 0.0, 0.5),           // 30 cm forward, 50 cm up
         new Rotation3d(0, Math.toRadians(20), 0));  // 20° down
 
+    // A detection model reports what it saw as a number. There is no standard
+    // one: it's the index of a class in the model YOU trained, so on a real
+    // robot this is whatever your model emits for a game piece.
+    public static final int kGamePieceClassId = 0; // change to your model's
     /** Below this, the model is guessing and we'd rather not drive at it. */
     public static final double kMinConfidence = 0.5;
+    /**
+     * How long a sighting stays believable with no new frame. The camera sends
+     * a frame every few ticks, so this bridges the gaps — but not much more.
+     */
+    public static final Time kSightingShelfLife = Seconds.of(0.25);
+
+    /**
+     * Sim only: how far the simulated detection camera can make out a piece.
+     * Past this, a 15 cm ball is a few pixels across, and no real model finds it.
+     */
+    public static final Distance kSimObjectMaxRange = Meters.of(4.0);
+
+    /** The game piece: a ball 15 cm across, so its middle sits 7.5 cm off the floor. */
+    public static final Distance kGamePieceDiameter = Centimeters.of(15);
+    public static final Distance kGamePieceHeight = kGamePieceDiameter.div(2);
 ```
 
-> **There is no standard class ID.** It isn't in a rulebook and no library
-> defines it. It's the index of a class in the model *you* trained, so it's
-> whatever your model emits — and the only thing that matters is that this
-> constant and that model agree. Getting it wrong produces no error and no
-> detections, which is a combination worth recognising in advance.
+> **There is no standard class ID.** No rulebook or library defines one. It's
+> the position of "game piece" in the list of classes *your* model was trained
+> on, so the only thing that matters is that this constant and your model
+> agree. Get it wrong and nothing errors: the robot just never sees a piece.
 
 Now the IO layer, which by now you can probably predict.
 
@@ -102,46 +150,61 @@ Now the IO layer, which by now you can probably predict.
 ```java
 package first.robot.subsystems;
 
+import org.littletonrobotics.junction.AutoLog;
+
 public interface ObjectDetectionIO {
+  @AutoLog
   public static class ObjectDetectionIOInputs {
+    public boolean cameraConnected = false;
+    /** True on a tick when a new camera frame arrived; most ticks, none does. */
+    public boolean newFrame = false;
+    /** Everything the model found in that frame, as it reported it. */
     public Detection[] detections = new Detection[0];
   }
 
   /**
-   * One thing the camera saw, exactly as the camera saw it: two angles and how
-   * sure the model was. Deliberately not a place on the field — the camera has
-   * no idea where it is, and turning these into a position is somebody else's
-   * job.
+   * One thing the camera saw, exactly as the camera saw it: which kind of
+   * thing the model thinks it is, how sure it is, and two angles. Deliberately
+   * not a place on the field — the camera has no idea where it is, and turning
+   * these into a position is somebody else's job.
    */
-  public static record Detection(double yawDegrees, double pitchDegrees, double confidence) {}
+  public static record Detection(
+      int classId, double confidence, double yawDegrees, double pitchDegrees) {}
 
   public default void updateInputs(ObjectDetectionIOInputs inputs) {}
 }
 ```
 
-**That record is the design decision of this lesson, and it's worth
-defending.** It would be easy to have the IO layer report a field position —
-it's more convenient for everyone downstream. But a field position depends on
-the robot's pose estimate, and the pose estimate isn't sensor data. Log a
-position and you've baked in whatever the estimate happened to be at the
-time; log the angles and the sensor reading stays honest no matter what the
-localization code around it does later.
+**The inputs hold every detection, as the camera reported it.** Not only game
+pieces, not only confident ones, and not positions on the field. That's Lesson
+13's rule, and here's where it pays off. A field position depends on the
+robot's pose estimate, which isn't sensor data; record a position and you've
+baked in whatever the estimate was at the time. Filter here, and a replay can
+never ask "what if the confidence floor were lower?", because the low ones were
+never recorded. Record the raw readings, and every decision made from them can
+be replayed and changed.
 
-**An IO layer reports what the sensor said, not what you concluded.**
+**An IO layer records what the sensor said, not what you concluded from it.**
+
+`newFrame` is there because the camera and the robot run on different clocks.
+The camera sends a frame when it has one; the robot ticks 50 times a second.
+Most ticks, nothing new has arrived, and "no new frame" isn't the same as "no
+pieces", so the inputs say which it is.
+
+---
+
+## 4. The real camera
 
 **Create `subsystems/ObjectDetectionIOPhotonVision.java`:**
 
 ```java
 package first.robot.subsystems;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import org.photonvision.PhotonCamera;
 import org.photonvision.targeting.PhotonPipelineResult;
 import org.photonvision.targeting.PhotonTrackedTarget;
-
-import first.robot.Constants.VisionConstants;
 
 /** IO implementation for a real PhotonVision camera running a detection model. */
 public class ObjectDetectionIOPhotonVision implements ObjectDetectionIO {
@@ -153,37 +216,171 @@ public class ObjectDetectionIOPhotonVision implements ObjectDetectionIO {
 
   @Override
   public void updateInputs(ObjectDetectionIOInputs inputs) {
-    List<Detection> detections = new ArrayList<>();
-    for (PhotonPipelineResult result : m_camera.getAllUnreadResults()) {
-      for (PhotonTrackedTarget target : result.getTargets()) {
-        // Two filters, and they reject different things: the wrong class is
-        // a different object, low confidence is the same object badly seen.
-        if (target.getDetectedObjectClassID() != VisionConstants.kGamePieceClassId) {
-          continue;
-        }
-        if (target.getDetectedObjectConfidence() < VisionConstants.kMinConfidence) {
-          continue;
-        }
-        detections.add(new Detection(
-            target.getYaw(), target.getPitch(), target.getDetectedObjectConfidence()));
-      }
+    inputs.cameraConnected = m_camera.isConnected();
+
+    // Every frame since the last tick, oldest first. Only the newest one
+    // matters: the older ones show the same pieces from a moment ago.
+    List<PhotonPipelineResult> results = m_camera.getAllUnreadResults();
+    inputs.newFrame = !results.isEmpty();
+    if (!inputs.newFrame) {
+      inputs.detections = new Detection[0];
+      return;
     }
-    inputs.detections = detections.toArray(new Detection[0]);
+
+    PhotonPipelineResult newest = results.get(results.size() - 1);
+    List<PhotonTrackedTarget> targets = newest.getTargets();
+    inputs.detections = new Detection[targets.size()];
+    for (int i = 0; i < targets.size(); i++) {
+      PhotonTrackedTarget target = targets.get(i);
+      inputs.detections[i] = new Detection(
+          target.getDetectedObjectClassID(), target.getDetectedObjectConfidence(),
+          target.getYaw(), target.getPitch());
+    }
   }
 }
 ```
 
-`protected final PhotonCamera m_camera` for the same reason Lesson 15 did it:
-the simulated version is about to extend this one.
+`getAllUnreadResults()` hands back every frame that arrived since you last
+asked. Usually that's none or one. If the loop ever runs late it can be two,
+and they show the same pieces a fraction of a second apart, so only the newest
+counts. `protected final PhotonCamera m_camera` for the same reason as Lesson
+15's camera: the simulated version is about to extend this class.
 
 ---
 
-## 3. Giving the simulator something to see
+## 5. One simulated world
 
-Lesson 15's fake camera can see `VisionTargetSim` objects — that's how it
-fooled `PhotonPoseEstimator` into thinking it saw real AprilTags. It knows
-nothing about a game piece, though, so the simulated detection camera needs
-its own targets to look at.
+The simulated camera needs game pieces to look at, and the simulator already
+has some. Since Lesson 22, `ArmIOSim` keeps a list of pieces lying on the
+field, takes one out when the intake catches it and puts one back when it
+spits one out.
+
+The camera has to see *those* pieces. A camera with a list of its own would
+keep seeing a piece after the intake had taken it, and miss every piece the
+robot spat out somewhere new. In the real world there's one field, and both
+sensors look at it. So the simulator needs one too: an object that holds the
+truth about the world outside the robot, which both simulated sensors share.
+
+**Create `subsystems/SimulatedField.java`:**
+
+```java
+package first.robot.subsystems;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Supplier;
+
+import org.wpilib.math.geometry.Pose2d;
+import org.wpilib.math.geometry.Translation2d;
+
+import first.robot.Constants.ArmConstants;
+import frc.robot.lib.BLine.field.FlippingUtil;
+
+/**
+ * The simulated world outside the robot: where the robot really is, and where
+ * the game pieces really lie. Simulation only. The intake catches pieces from
+ * it and the detection camera looks at it, so the two always agree about what
+ * is on the field. Nothing in the robot's own code reads it: the robot learns
+ * about a piece only through its sensors.
+ */
+public class SimulatedField {
+  private final Supplier<Pose2d> m_robotPose;
+  private final List<Translation2d> m_pieces = piecesOnBothHalves();
+
+  /** 'robotPose' is the simulated chassis, the truth, not the estimate. */
+  public SimulatedField(Supplier<Pose2d> robotPose) {
+    m_robotPose = robotPose;
+  }
+
+  /**
+   * The spots in Constants are drawn for the blue half of the field. The field
+   * is the same from either end, so the red half has the same pieces, turned
+   * round — the same flip B-Line makes for a path.
+   */
+  private static List<Translation2d> piecesOnBothHalves() {
+    List<Translation2d> pieces = new ArrayList<>();
+    for (Translation2d spot : ArmConstants.kSimGamePiecePositions) {
+      pieces.add(spot);
+      pieces.add(FlippingUtil.flipFieldPosition(spot));
+    }
+    return pieces;
+  }
+
+  /** Where the robot really is. */
+  public Pose2d getRobotPose() {
+    return m_robotPose.get();
+  }
+
+  /**
+   * Every piece lying on the field right now. Not a copy: this is the one
+   * list, so a piece the intake takes out is gone for the camera too.
+   */
+  public List<Translation2d> getPieces() {
+    return m_pieces;
+  }
+}
+```
+
+`piecesOnBothHalves()` is the method from `ArmIOSim`, moved here unchanged.
+`getPieces()` hands out the list itself rather than a copy, which you'd
+normally avoid. Here it's the point: there's exactly one list of pieces in the
+world, and anyone who changes it changes it for everyone.
+
+**In `ArmIOSim.java`, delete `piecesOnBothHalves()`, and replace the
+`m_piecesOnField` field and the constructor:**
+
+```java
+  // The game pieces lying on the field: the simulated world's list, shared
+  // with the detection camera, so a piece caught here vanishes from its view
+  // too. Nothing in the robot's own code reads it: the only way the robot
+  // learns about a piece is the beam break, and only once a piece is really
+  // inside the intake.
+  private final List<Translation2d> m_piecesOnField;
+  private boolean m_holdingPiece = false;
+  private double m_rollerOutput = 0.0;
+
+  /** Where the robot really is: the simulated chassis, not the estimate. */
+  private final Supplier<Pose2d> m_robotPose;
+
+  public ArmIOSim(SimulatedField field) {
+    super(); // build both motors and apply the real configs
+    m_pivotSim = m_pivot.getSimState();
+    m_rollerSim = m_roller.getSimState();
+    m_piecesOnField = field.getPieces();
+    m_robotPose = field::getRobotPose;
+  }
+```
+
+**Remove the two imports only `piecesOnBothHalves()` used,
+`java.util.ArrayList` and `FlippingUtil`.**
+
+Nothing else in `ArmIOSim` changes. It still has a list called
+`m_piecesOnField` and a pose supplier called `m_robotPose`, so every line that
+uses them reads exactly as before. They just come from the shared world now.
+
+The arm passes the world through. **In `Arm.java`, change the constructor's
+first lines to:**
+
+```java
+  public Arm(Elevator elevator, SimulatedField simulatedField) {
+    // Chosen here rather than up with the fields: the simulated intake needs
+    // the simulated world, and only the constructor is told.
+    m_io = switch (Constants.kCurrentMode) {
+      case REAL -> new ArmIOTalonFX();
+      case SIM -> new ArmIOSim(simulatedField);
+      case REPLAY -> new ArmIO() {}; // inputs come from the log
+    };
+```
+
+**Remove `Arm`'s `Pose2d` import**, which nothing uses now.
+
+---
+
+## 6. The simulated camera
+
+PhotonVision ships its own simulator: describe a camera and some targets, and
+it projects the targets into a pretend image and reports what a real
+PhotonVision camera would.
 
 **Create `subsystems/ObjectDetectionIOPhotonVisionSim.java`:**
 
@@ -192,15 +389,12 @@ package first.robot.subsystems;
 
 import static org.wpilib.units.Units.Meters;
 
-import java.util.function.Supplier;
-
 import org.photonvision.estimation.TargetModel;
 import org.photonvision.simulation.PhotonCameraSim;
 import org.photonvision.simulation.SimCameraProperties;
 import org.photonvision.simulation.VisionSystemSim;
 import org.photonvision.simulation.VisionTargetSim;
 
-import org.wpilib.math.geometry.Pose2d;
 import org.wpilib.math.geometry.Pose3d;
 import org.wpilib.math.geometry.Rotation2d;
 import org.wpilib.math.geometry.Rotation3d;
@@ -210,104 +404,133 @@ import org.wpilib.math.geometry.Translation3d;
 import first.robot.Constants.VisionConstants;
 
 /**
- * IO implementation for a simulated detection camera.
- *
- * <p>Its own VisionSystemSim, separate from Lesson 15's: that one holds
- * AprilTags that never move, this one holds game pieces, and a camera
- * belongs to exactly one.
- *
- * <p>The pieces here sit at fixed field positions, not moving physics
- * objects — this places them once, at startup, and leaves them there.
- * Everything downstream of the camera — the angle math, the field-position
- * conversion, the driving — is exercised exactly the same either way.
+ * IO implementation for a simulated detection camera: PhotonVision's own
+ * simulator draws the simulated field's game pieces into a pretend camera
+ * image, so the real class above reads real-looking frames.
  */
 public class ObjectDetectionIOPhotonVisionSim extends ObjectDetectionIOPhotonVision {
   private final VisionSystemSim m_visionSim;
-  private final Supplier<Pose2d> m_poseSupplier;
+  private final SimulatedField m_field;
+  private final TargetModel m_pieceModel =
+      new TargetModel(VisionConstants.kGamePieceDiameter.in(Meters));
 
-  public ObjectDetectionIOPhotonVisionSim(String cameraName, Supplier<Pose2d> poseSupplier) {
+  public ObjectDetectionIOPhotonVisionSim(String cameraName, SimulatedField field) {
     super(cameraName);
-    m_poseSupplier = poseSupplier;
-
+    m_field = field;
     m_visionSim = new VisionSystemSim(cameraName);
 
-    TargetModel pieceModel = new TargetModel(VisionConstants.kGamePieceDiameter.in(Meters));
-    for (Translation2d position : VisionConstants.kSimGamePiecePositions) {
-      Pose3d piecePose = new Pose3d(
-          new Translation3d(
-              position.getX(), position.getY(), VisionConstants.kGamePieceHeight.in(Meters)),
-          new Rotation3d());
-      // The 4-argument constructor sets the object-detection class and
-      // confidence. The 3-argument one sets a fiducial ID instead, which is
-      // a very quiet way to get no detections at all.
-      m_visionSim.addVisionTargets(
-          new VisionTargetSim(piecePose, pieceModel, VisionConstants.kGamePieceClassId, 1.0f));
-    }
-
+    // A plausible camera, not any one camera's spec sheet: 960 × 720 pixels,
+    // 90° across the diagonal, 20 frames a second.
     SimCameraProperties cameraProps = new SimCameraProperties();
     cameraProps.setCalibration(960, 720, Rotation2d.fromDegrees(90));
     cameraProps.setCalibError(0.25, 0.08);
     cameraProps.setFPS(20);
 
     PhotonCameraSim cameraSim = new PhotonCameraSim(m_camera, cameraProps);
+    cameraSim.setMaxSightRange(VisionConstants.kSimObjectMaxRange.in(Meters));
     m_visionSim.addCamera(cameraSim, VisionConstants.kRobotToObjectCamera);
   }
 
   @Override
   public void updateInputs(ObjectDetectionIOInputs inputs) {
-    m_visionSim.update(m_poseSupplier.get());
+    // The pieces move — the intake takes them and the robot spits them out —
+    // so the camera is shown where they are this tick.
+    m_visionSim.removeVisionTargets("pieces");
+    for (Translation2d piece : m_field.getPieces()) {
+      Pose3d piecePose = new Pose3d(
+          new Translation3d(piece.getX(), piece.getY(),
+              VisionConstants.kGamePieceHeight.in(Meters)),
+          new Rotation3d());
+      // Four arguments: a detection class and a confidence. Three would be an
+      // AprilTag's ID instead, and the model would never report it.
+      m_visionSim.addVisionTargets("pieces", new VisionTargetSim(
+          piecePose, m_pieceModel, VisionConstants.kGamePieceClassId, 0.9f));
+    }
+
+    m_visionSim.update(m_field.getRobotPose());
     super.updateInputs(inputs);
+
+    // PhotonVision's simulator works out a target's pitch more simply than a
+    // real PhotonVision camera does, and off to the side the two disagree.
+    // Convert it to the real camera's, so the code above this sees what a
+    // real camera would send.
+    for (int i = 0; i < inputs.detections.length; i++) {
+      Detection seen = inputs.detections[i];
+      double yaw = Math.toRadians(seen.yawDegrees());
+      double realPitch = Math.atan(Math.tan(Math.toRadians(seen.pitchDegrees())) * Math.cos(yaw));
+      inputs.detections[i] = new Detection(
+          seen.classId(), seen.confidence(), seen.yawDegrees(), Math.toDegrees(realPitch));
+    }
   }
 }
 ```
 
-**Add the fixed positions to `VisionConstants`, below `kMinConfidence`:**
+Three things in there will each cost you an afternoon if you meet them the
+hard way.
 
-```java
-    /** Sim only: fixed field positions for the fake camera to see. No physics — just a layout. */
-    public static final Translation2d[] kSimGamePiecePositions = {
-        new Translation2d(4.5, 3.2),
-        new Translation2d(2.0, 1.5),
-        new Translation2d(6.0, 3.8),
-    };
-```
+**The camera is shown the world every tick.** `removeVisionTargets("pieces")`
+clears the pieces it was shown last tick, and the loop adds back whatever is
+on the field now. The `"pieces"` is just a label for the group, so you can
+clear them without touching anything else.
 
-Two things there will cost you time if you meet them the hard way.
+**The four-argument `VisionTargetSim` is not the three-argument one with a
+default.** Three arguments make an *AprilTag*, and the third is its ID. Four
+make an object-detection target, with a class and a confidence. Both start
+`(Pose3d, TargetModel, int, ...)`, so the compiler is happy either way, and
+the three-argument target is never reported as a detection at all.
+<!-- claim: photonlib.three-arg-target-is-a-tag -->
 
-**This gets its own `VisionSystemSim`.** Lesson 15's holds the tag layout. A
-camera can only belong to one, and mixing a permanent tag layout with a
-completely different set of targets would mean the two pipelines fighting
-over what the camera is even looking for.
-
-**The four-argument `VisionTargetSim` constructor is not the three-argument
-one with a default.** Three arguments sets a *fiducial ID* — an AprilTag
-number. Four sets the object-detection class and confidence. They're both
-`(Pose3d, TargetModel, int, ...)`, so the compiler is perfectly happy either
-way, and the three-argument version produces a target your detection filter
-silently rejects forever.
+**The last loop fixes a disagreement inside PhotonVision.** A pitch angle
+sounds simple, but off to the side of the image there are two ways to measure
+it. A real PhotonVision camera uses the exact one; its simulator, in this dev
+build, uses a simpler one that drifts as the target moves away from the middle.
+<!-- claim: photonlib.sim-pitch-differs-from-real --> Without the conversion,
+the next section's maths would put a piece 3 m ahead and 1.5 m to the side
+about 66 cm from where it really is. <!-- claim: l34.no-pitch-conversion-error -->
+A simulated sensor's job is to send what the real one would, so the fix
+belongs here, in the sim, not in the code above it.
 
 ---
 
-## 4. From two angles to a place on the field
+## 7. From two angles to a place on the field
 
-Now the real content.
+Now the part that really is new.
 
-You have a yaw and a pitch. You want a point on the field. The gap between
-those is everything the camera doesn't know, and you close it with one
-assumption and one piece of arithmetic.
+You have a yaw and a pitch. You want a point on the field. Each angle on its
+own says almost nothing, but together they say *which direction* the piece is
+from the camera: a **line of sight**, an arrow from the lens through the
+middle of the piece and on out. The piece is somewhere along that line. What
+the camera can't tell you is how far along.
 
-**The assumption is that the piece is on the floor.** A ball sitting on the
-carpet has its middle at a fixed, known height — 8 cm, for this one. That
-single fact is what makes one camera enough. Without it, a pitch angle
-describes a whole ray of possible positions and you'd need a second camera to
-pin down which.
+**One fact closes the gap: a game piece lies on the floor.** Its middle is
+always 7.5 cm up. So follow the line of sight down from the lens, and the one
+spot where it's 7.5 cm off the floor is the piece. That single fact is what
+makes one camera enough; without it, you'd need a second camera looking from
+somewhere else to pin down how far.
 
-With it, the geometry closes: you know how high the camera is, how far down
-it's tilted, and how far below its centre the piece appears. That's a
-right-angled triangle, and the missing side is the distance.
+*Nothing to add — this is the same idea for a piece straight ahead, as a
+triangle:*
 
-**Create `subsystems/GamePieceDetector.java`, starting with the conversion —
-the heart of the lesson:**
+```
+  lens ●
+       |\
+  42.5 | \  line of sight, 20° + pitch below level
+   cm  |  \
+       |   \
+       +----● piece's middle, 7.5 cm off the floor
+         ?
+```
+
+Straight ahead, it's a right-angled triangle: the drop from lens to piece is
+one side (50 − 7.5 = 42.5 cm), the angle below level is the camera's tilt plus
+the pitch, and the distance is the other side. That's how the trick is often
+taught. It's only right straight ahead, though: off to the side, adding the
+tilt to the pitch stops being the same as turning the line of sight by the
+tilt, and the error grows quickly. Measured here, the triangle put a piece 2 m
+ahead and 1 m to the side 27 cm from where it was.
+<!-- claim: l34.triangle-off-side-error --> So the code does it properly, in 3D.
+
+**Create `subsystems/GamePieceDetector.java`, starting with the conversion:**
 
 ```java
 package first.robot.subsystems;
@@ -315,129 +538,172 @@ package first.robot.subsystems;
 import static org.wpilib.units.Units.Meters;
 
 import java.util.Optional;
-import java.util.function.Supplier;
-
-import org.photonvision.PhotonUtils;
 
 import org.wpilib.math.geometry.Pose2d;
-import org.wpilib.math.geometry.Rotation2d;
+import org.wpilib.math.geometry.Rotation3d;
 import org.wpilib.math.geometry.Transform3d;
 import org.wpilib.math.geometry.Translation2d;
-import org.wpilib.math.util.Units;
+import org.wpilib.math.geometry.Translation3d;
 
 import first.robot.Constants.VisionConstants;
 import first.robot.subsystems.ObjectDetectionIO.Detection;
 
 public class GamePieceDetector {
   /**
-   * Two angles plus the robot's pose make a position. The height trick only
-   * works because a game piece sits on the floor, so its middle is always the
-   * same distance up — the one fact that makes a single camera enough.
+   * Two angles plus the robot's pose make a position. The angles give a line
+   * of sight from the camera; the piece is somewhere along it. Knowing that a
+   * game piece sits on the floor, so its middle is always the same height up,
+   * says where: the one spot on that line at that height. That one fact is
+   * what makes a single camera enough.
    */
   private Optional<Translation2d> toFieldPosition(Detection detection, Pose2d robot) {
     Transform3d robotToCamera = VisionConstants.kRobotToObjectCamera;
 
-    // PhotonUtils measures camera pitch UP from horizontal; the mounting
-    // transform measures it down. Hence the minus sign.
-    double distance = PhotonUtils.calculateDistanceToTargetMeters(
-        robotToCamera.getZ(),
-        VisionConstants.kGamePieceHeight.in(Meters),
-        -robotToCamera.getRotation().getY(),
-        Units.degreesToRadians(detection.pitchDegrees()));
+    // The line of sight, as an arrow one meter long in the camera's own frame
+    // (x ahead, y left, z up). PhotonVision's yaw is positive to the right and
+    // its pitch positive up; WPILib turns the other way both times, hence the
+    // two minus signs.
+    Translation3d sightLine = new Translation3d(1.0, 0.0, 0.0).rotateBy(new Rotation3d(
+        0.0, -Math.toRadians(detection.pitchDegrees()), -Math.toRadians(detection.yawDegrees())));
 
-    // Above the horizon the maths gives a negative distance, which means the
-    // camera is looking at something that is not on the floor.
-    if (distance <= 0) {
+    // Turned the way the camera is mounted, it's an arrow in the robot's frame.
+    Translation3d sightLineOnRobot = sightLine.rotateBy(robotToCamera.getRotation());
+
+    // Level or pointing up, the line never comes down to a piece on the floor:
+    // whatever the camera saw is not lying on the floor.
+    if (sightLineOnRobot.getZ() >= 0) {
       return Optional.empty();
     }
 
-    Translation2d cameraToPiece = PhotonUtils.estimateCameraToTargetTranslation(
-        distance, Rotation2d.fromDegrees(-detection.yawDegrees()));
+    // Follow the line down from the lens until it's at a piece's height.
+    double drop = robotToCamera.getZ() - VisionConstants.kGamePieceHeight.in(Meters);
+    Translation3d robotToPiece = robotToCamera.getTranslation()
+        .plus(sightLineOnRobot.times(drop / -sightLineOnRobot.getZ()));
 
-    // Camera frame -> robot frame -> field frame, one rotation at a time.
-    Translation2d robotToPiece = cameraToPiece
-        .rotateBy(robotToCamera.getRotation().toRotation2d())
-        .plus(robotToCamera.getTranslation().toTranslation2d());
-
-    return Optional.of(robot.getTranslation().plus(robotToPiece.rotateBy(robot.getRotation())));
+    // Robot frame -> field frame: turn by the robot's heading, add its position.
+    return Optional.of(robot.getTranslation()
+        .plus(robotToPiece.toTranslation2d().rotateBy(robot.getRotation())));
   }
 }
 ```
 
-Three details in there are each worth an afternoon if you meet them cold.
+Read it as four steps, and each one is something you've done before, one
+dimension up.
 
-**The minus signs are not decoration.** `PhotonUtils` measures the camera's
-pitch as *up from horizontal*; the mounting `Transform3d` measures it *down*.
-Same for yaw, where the camera's convention and the field's run opposite
-ways. Neither is wrong, they're just different conventions meeting — and a
-sign error here doesn't crash anything, it just sends the robot to a spot
-that's mirrored or ten metres away.
+**Make the arrow.** Start with an arrow pointing straight ahead, one meter
+long, and turn it by the yaw and the pitch. Now it points where the camera
+saw the piece. `Translation3d` and `Rotation3d` are `Translation2d` and
+`Rotation2d` with a third axis, and `rotateBy` means what it always has.
 
-**The negative-distance check is a real case, not paranoia.** If the camera
-sees something above its own horizon, the triangle doesn't close and the
-arithmetic hands back a negative number. On a real field that's a reflection,
-a light, or a piece someone is holding. Driving to a negative distance would
-send the robot backwards, fast.
+**Mount it.** That arrow is in the *camera's* frame, and the camera is tilted
+20° down. Turning it by the camera's mounting rotation gives the same arrow in
+the robot's frame, where up is really up.
 
-**That last block is three coordinate frames in three lines.** The camera
-measures in its own frame; the camera is mounted somewhere on the robot; the
-robot is somewhere on the field. Each `rotateBy` moves up one level. Read it
-bottom-up and it's the same nesting Lesson 19's mechanism drawing used, in
-different clothes.
+**Follow it down.** The arrow drops `-getZ()` meters for every meter it
+travels. The lens is `drop` meters above a piece's middle, so stretch the arrow
+by `drop / -getZ()` and its tip is at the piece's height. Add where the lens
+is on the robot, and you have the piece relative to the robot's centre.
+
+**Put it on the field.** Turn by the robot's heading and add its position:
+the robot frame to the field frame, exactly as Lesson 19's drawing nested a
+segment on its carriage.
+
+**The level-or-up check is a real case, not paranoia.** A line of sight that
+doesn't point down never reaches the floor, and the arithmetic would hand back
+a spot *behind* the camera. On a real field that's a reflection, a light, or a
+piece someone is holding up. Driving to it would send the robot backwards.
+
+**The minus signs are where this goes wrong silently.** PhotonVision measures
+yaw positive to the right and pitch positive up; WPILib's rotations run the
+other way on both. Get one wrong and nothing crashes: the robot drives,
+confidently, to a mirror image of the piece.
 
 ---
 
-## 5. Choosing which one, and the rest of the class
+## 8. Choosing which one, and the rest of the class
 
-A camera pointed at a field usually sees several pieces. Something has to
-pick.
-
-**Finish `GamePieceDetector` — fields and constructor first:**
+**Finish `GamePieceDetector`: the fields and the constructor go above
+`toFieldPosition`:**
 
 ```java
   private final ObjectDetectionIO m_io;
-  private final ObjectDetectionIO.ObjectDetectionIOInputs m_inputs =
-      new ObjectDetectionIO.ObjectDetectionIOInputs();
+  private final ObjectDetectionIOInputsAutoLogged m_inputs =
+      new ObjectDetectionIOInputsAutoLogged();
 
-  private final Supplier<Pose2d> m_poseSupplier;
+  /** Where the robot thinks it is: the estimate, the only pose a real robot has. */
+  private final Supplier<Pose2d> m_robotPose;
 
-  /** Where the pieces are, in field coordinates, as of this tick. */
+  // How sure the model must be, and how long a sighting stays believable, as
+  // tunables (see Tuning). Both are decided here, from the recorded detections,
+  // so a replay can try other values.
+  private final TunableDouble m_minConfidence =
+      Tuning.number("ObjectDetection/MinConfidence", VisionConstants.kMinConfidence);
+  private final Supplier<Time> m_shelfLife =
+      Tuning.value("ObjectDetection/ShelfLife", VisionConstants.kSightingShelfLife, Seconds);
+
+  private final Alert m_disconnected = new Alert(
+      "ObjectDetection/Disconnected", "Object camera is not connected", Level.HIGH);
+
+  /** Where the pieces are, in field coordinates, from the newest believable frame. */
   private Translation2d[] m_pieces = new Translation2d[0];
+  /** When that frame arrived. */
+  private double m_lastFrameSeconds = 0.0;
 
-  private final StructArrayPublisher<Translation2d> m_piecesPublisher =
-      NetworkTableInstance.getDefault()
-          .getStructArrayTopic("ObjectDetection/Pieces", Translation2d.struct)
-          .publish();
-
-  public GamePieceDetector(Supplier<Pose2d> poseSupplier) {
-    m_poseSupplier = poseSupplier;
+  public GamePieceDetector(Supplier<Pose2d> robotPose, SimulatedField simulatedField) {
+    m_robotPose = robotPose;
     m_io = switch (Constants.kCurrentMode) {
       case REAL -> new ObjectDetectionIOPhotonVision(VisionConstants.kObjectCameraName);
       case SIM -> new ObjectDetectionIOPhotonVisionSim(
-          VisionConstants.kObjectCameraName, poseSupplier);
+          VisionConstants.kObjectCameraName, simulatedField);
       case REPLAY -> new ObjectDetectionIO() {}; // inputs come from the log
     };
     Scheduler.getDefault().addPeriodic(this::periodic);
   }
 ```
 
-**Then `periodic()` and the three accessors, below the constructor:**
+It takes two worlds, and they're easy to mix up. `robotPose` is the
+*estimate*: where the robot thinks it is, the only pose a real robot has, so
+it's what the conversion uses. The simulated field knows the *truth*, and only
+the simulated camera gets it, because a camera sees from where the robot
+really is.
+
+**Then `periodic()` and the rest, below the constructor:**
 
 ```java
   private void periodic() {
     m_io.updateInputs(m_inputs);
+    Logger.processInputs("ObjectDetection", m_inputs); // every detection, under ObjectDetection/
+    m_disconnected.set(!m_inputs.cameraConnected);
 
-    List<Translation2d> pieces = new ArrayList<>();
-    for (Detection detection : m_inputs.detections) {
-      toFieldPosition(detection, m_poseSupplier.get()).ifPresent(pieces::add);
+    double now = Timer.getTimestamp();
+    if (m_inputs.newFrame) {
+      List<Translation2d> pieces = new ArrayList<>();
+      for (Detection detection : m_inputs.detections) {
+        if (isGamePiece(detection)) {
+          toFieldPosition(detection, m_robotPose.get()).ifPresent(pieces::add);
+        }
+      }
+      m_pieces = pieces.toArray(new Translation2d[0]);
+      m_lastFrameSeconds = now;
+    } else if (now - m_lastFrameSeconds > m_shelfLife.get().in(Seconds)) {
+      // No frame for too long: whatever the last one showed is too old to act on.
+      m_pieces = new Translation2d[0];
     }
-    m_pieces = pieces.toArray(new Translation2d[0]);
 
-    m_piecesPublisher.set(m_pieces);
-    SmartDashboard.putBoolean("ObjectDetection/HasTarget", hasTarget());
+    Logger.recordOutput("ObjectDetection/Pieces", m_pieces);
+    Logger.recordOutput("ObjectDetection/HasTarget", hasTarget());
   }
 
-  /** Everything the camera can see right now, in field coordinates. */
+  /**
+   * Two filters, and they reject different things: the wrong class is a
+   * different object, low confidence is the same object badly seen.
+   */
+  private boolean isGamePiece(Detection detection) {
+    return detection.classId() == VisionConstants.kGamePieceClassId
+        && detection.confidence() >= m_minConfidence.get();
+  }
+
+  /** Every piece the camera can see, in field coordinates. */
   public Translation2d[] getPieces() {
     return m_pieces;
   }
@@ -452,7 +718,7 @@ pick.
    * answer.
    */
   public Optional<Translation2d> bestPiece() {
-    Translation2d robot = m_poseSupplier.get().getTranslation();
+    Translation2d robot = m_robotPose.get().getTranslation();
     Translation2d best = null;
     double bestDistance = Double.MAX_VALUE;
     for (Translation2d piece : m_pieces) {
@@ -469,65 +735,83 @@ pick.
 **Add the imports this file needs, each to the group it belongs in:**
 
 ```java
+import static org.wpilib.units.Units.Meters;
+import static org.wpilib.units.Units.Seconds;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 
-import org.photonvision.PhotonUtils;
-
 import org.wpilib.command3.Scheduler;
 import org.wpilib.math.geometry.Pose2d;
-import org.wpilib.math.geometry.Rotation2d;
+import org.wpilib.math.geometry.Rotation3d;
 import org.wpilib.math.geometry.Transform3d;
 import org.wpilib.math.geometry.Translation2d;
-import org.wpilib.math.util.Units;
-import org.wpilib.networktables.NetworkTableInstance;
-import org.wpilib.networktables.StructArrayPublisher;
-import org.wpilib.smartdashboard.SmartDashboard;
+import org.wpilib.math.geometry.Translation3d;
+import org.wpilib.system.Timer;
+import org.wpilib.tunable.TunableDouble;
+import org.wpilib.units.measure.Time;
+import org.wpilib.util.Alert;
+import org.wpilib.util.Alert.Level;
+
+import org.littletonrobotics.junction.Logger;
 
 import first.robot.Constants;
 import first.robot.Constants.VisionConstants;
+import first.robot.Tuning;
 import first.robot.subsystems.ObjectDetectionIO.Detection;
 ```
 
-That's `GamePieceDetector` in full — a plain class, the same shape as
-`Localizer`: it drives nothing, no command ever needs to require it, so a
-periodic heartbeat is all it needs.
+`GamePieceDetector` is a plain class, the same shape as `Localizer`: it drives
+nothing, and no command ever needs to require it, so a periodic heartbeat is
+all it needs.
 
-Nearest is a defensible default and it is not the only one. Most-centred
-means less turning. Most-confident means fewer wild goose chases. Every one
-of those is a one-line change to `bestPiece`, which is worth noticing: **the
-selection rule is strategy, expressed as code, and it's the cheapest thing on
-this whole robot to change your mind about.**
+**The shelf life is what makes `hasTarget()` trustworthy.** The simulated
+camera sends 20 frames a second and the robot ticks 50 times, so a new frame
+arrives on about two ticks in every five. <!-- claim: l34.new-frame-ticks -->
+Treat "no new frame this tick" as "no pieces" and `hasTarget()` flickers
+false three ticks in five, so a driver pressing a button at the wrong moment
+gets nothing. The detector keeps the newest frame's pieces until a newer frame
+replaces them, or until a quarter of a second passes with no frame at all.
+A quarter second bridges a gap or two between frames. It's not long enough to
+keep chasing a piece that's really gone.
 
-*Nothing to add — this is everything you just wrote, in file order, to check
-yours against:*
+**The selection rule is strategy, written as code.** Nearest is a defensible
+default, not the only one. Most-centred means less turning; most-confident
+means fewer wild-goose chases. Each is a one-line change to `bestPiece`, and
+it's the cheapest thing on this whole robot to change your mind about.
+
+*Nothing to add — this is the whole file, in order, to check yours against:*
 
 ```java
 package first.robot.subsystems;
 
 import static org.wpilib.units.Units.Meters;
+import static org.wpilib.units.Units.Seconds;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 
-import org.photonvision.PhotonUtils;
-
 import org.wpilib.command3.Scheduler;
 import org.wpilib.math.geometry.Pose2d;
-import org.wpilib.math.geometry.Rotation2d;
+import org.wpilib.math.geometry.Rotation3d;
 import org.wpilib.math.geometry.Transform3d;
 import org.wpilib.math.geometry.Translation2d;
-import org.wpilib.math.util.Units;
-import org.wpilib.networktables.NetworkTableInstance;
-import org.wpilib.networktables.StructArrayPublisher;
-import org.wpilib.smartdashboard.SmartDashboard;
+import org.wpilib.math.geometry.Translation3d;
+import org.wpilib.system.Timer;
+import org.wpilib.tunable.TunableDouble;
+import org.wpilib.units.measure.Time;
+import org.wpilib.util.Alert;
+import org.wpilib.util.Alert.Level;
+
+import org.littletonrobotics.junction.Logger;
 
 import first.robot.Constants;
 import first.robot.Constants.VisionConstants;
+import first.robot.Tuning;
 import first.robot.subsystems.ObjectDetectionIO.Detection;
 
 /**
@@ -541,25 +825,34 @@ import first.robot.subsystems.ObjectDetectionIO.Detection;
  */
 public class GamePieceDetector {
   private final ObjectDetectionIO m_io;
-  private final ObjectDetectionIO.ObjectDetectionIOInputs m_inputs =
-      new ObjectDetectionIO.ObjectDetectionIOInputs();
+  private final ObjectDetectionIOInputsAutoLogged m_inputs =
+      new ObjectDetectionIOInputsAutoLogged();
 
-  private final Supplier<Pose2d> m_poseSupplier;
+  /** Where the robot thinks it is: the estimate, the only pose a real robot has. */
+  private final Supplier<Pose2d> m_robotPose;
 
-  /** Where the pieces are, in field coordinates, as of this tick. */
+  // How sure the model must be, and how long a sighting stays believable, as
+  // tunables (see Tuning). Both are decided here, from the recorded detections,
+  // so a replay can try other values.
+  private final TunableDouble m_minConfidence =
+      Tuning.number("ObjectDetection/MinConfidence", VisionConstants.kMinConfidence);
+  private final Supplier<Time> m_shelfLife =
+      Tuning.value("ObjectDetection/ShelfLife", VisionConstants.kSightingShelfLife, Seconds);
+
+  private final Alert m_disconnected = new Alert(
+      "ObjectDetection/Disconnected", "Object camera is not connected", Level.HIGH);
+
+  /** Where the pieces are, in field coordinates, from the newest believable frame. */
   private Translation2d[] m_pieces = new Translation2d[0];
+  /** When that frame arrived. */
+  private double m_lastFrameSeconds = 0.0;
 
-  private final StructArrayPublisher<Translation2d> m_piecesPublisher =
-      NetworkTableInstance.getDefault()
-          .getStructArrayTopic("ObjectDetection/Pieces", Translation2d.struct)
-          .publish();
-
-  public GamePieceDetector(Supplier<Pose2d> poseSupplier) {
-    m_poseSupplier = poseSupplier;
+  public GamePieceDetector(Supplier<Pose2d> robotPose, SimulatedField simulatedField) {
+    m_robotPose = robotPose;
     m_io = switch (Constants.kCurrentMode) {
       case REAL -> new ObjectDetectionIOPhotonVision(VisionConstants.kObjectCameraName);
       case SIM -> new ObjectDetectionIOPhotonVisionSim(
-          VisionConstants.kObjectCameraName, poseSupplier);
+          VisionConstants.kObjectCameraName, simulatedField);
       case REPLAY -> new ObjectDetectionIO() {}; // inputs come from the log
     };
     Scheduler.getDefault().addPeriodic(this::periodic);
@@ -567,18 +860,38 @@ public class GamePieceDetector {
 
   private void periodic() {
     m_io.updateInputs(m_inputs);
+    Logger.processInputs("ObjectDetection", m_inputs); // every detection, under ObjectDetection/
+    m_disconnected.set(!m_inputs.cameraConnected);
 
-    List<Translation2d> pieces = new ArrayList<>();
-    for (Detection detection : m_inputs.detections) {
-      toFieldPosition(detection, m_poseSupplier.get()).ifPresent(pieces::add);
+    double now = Timer.getTimestamp();
+    if (m_inputs.newFrame) {
+      List<Translation2d> pieces = new ArrayList<>();
+      for (Detection detection : m_inputs.detections) {
+        if (isGamePiece(detection)) {
+          toFieldPosition(detection, m_robotPose.get()).ifPresent(pieces::add);
+        }
+      }
+      m_pieces = pieces.toArray(new Translation2d[0]);
+      m_lastFrameSeconds = now;
+    } else if (now - m_lastFrameSeconds > m_shelfLife.get().in(Seconds)) {
+      // No frame for too long: whatever the last one showed is too old to act on.
+      m_pieces = new Translation2d[0];
     }
-    m_pieces = pieces.toArray(new Translation2d[0]);
 
-    m_piecesPublisher.set(m_pieces);
-    SmartDashboard.putBoolean("ObjectDetection/HasTarget", hasTarget());
+    Logger.recordOutput("ObjectDetection/Pieces", m_pieces);
+    Logger.recordOutput("ObjectDetection/HasTarget", hasTarget());
   }
 
-  /** Everything the camera can see right now, in field coordinates. */
+  /**
+   * Two filters, and they reject different things: the wrong class is a
+   * different object, low confidence is the same object badly seen.
+   */
+  private boolean isGamePiece(Detection detection) {
+    return detection.classId() == VisionConstants.kGamePieceClassId
+        && detection.confidence() >= m_minConfidence.get();
+  }
+
+  /** Every piece the camera can see, in field coordinates. */
   public Translation2d[] getPieces() {
     return m_pieces;
   }
@@ -593,7 +906,7 @@ public class GamePieceDetector {
    * answer.
    */
   public Optional<Translation2d> bestPiece() {
-    Translation2d robot = m_poseSupplier.get().getTranslation();
+    Translation2d robot = m_robotPose.get().getTranslation();
     Translation2d best = null;
     double bestDistance = Double.MAX_VALUE;
     for (Translation2d piece : m_pieces) {
@@ -607,93 +920,144 @@ public class GamePieceDetector {
   }
 
   /**
-   * Two angles plus the robot's pose make a position. The height trick only
-   * works because a game piece sits on the floor, so its middle is always the
-   * same distance up — the one fact that makes a single camera enough.
+   * Two angles plus the robot's pose make a position. The angles give a line
+   * of sight from the camera; the piece is somewhere along it. Knowing that a
+   * game piece sits on the floor, so its middle is always the same height up,
+   * says where: the one spot on that line at that height. That one fact is
+   * what makes a single camera enough.
    */
   private Optional<Translation2d> toFieldPosition(Detection detection, Pose2d robot) {
     Transform3d robotToCamera = VisionConstants.kRobotToObjectCamera;
 
-    // PhotonUtils measures camera pitch UP from horizontal; the mounting
-    // transform measures it down. Hence the minus sign.
-    double distance = PhotonUtils.calculateDistanceToTargetMeters(
-        robotToCamera.getZ(),
-        VisionConstants.kGamePieceHeight.in(Meters),
-        -robotToCamera.getRotation().getY(),
-        Units.degreesToRadians(detection.pitchDegrees()));
+    // The line of sight, as an arrow one meter long in the camera's own frame
+    // (x ahead, y left, z up). PhotonVision's yaw is positive to the right and
+    // its pitch positive up; WPILib turns the other way both times, hence the
+    // two minus signs.
+    Translation3d sightLine = new Translation3d(1.0, 0.0, 0.0).rotateBy(new Rotation3d(
+        0.0, -Math.toRadians(detection.pitchDegrees()), -Math.toRadians(detection.yawDegrees())));
 
-    // Above the horizon the maths gives a negative distance, which means the
-    // camera is looking at something that is not on the floor.
-    if (distance <= 0) {
+    // Turned the way the camera is mounted, it's an arrow in the robot's frame.
+    Translation3d sightLineOnRobot = sightLine.rotateBy(robotToCamera.getRotation());
+
+    // Level or pointing up, the line never comes down to a piece on the floor:
+    // whatever the camera saw is not lying on the floor.
+    if (sightLineOnRobot.getZ() >= 0) {
       return Optional.empty();
     }
 
-    Translation2d cameraToPiece = PhotonUtils.estimateCameraToTargetTranslation(
-        distance, Rotation2d.fromDegrees(-detection.yawDegrees()));
+    // Follow the line down from the lens until it's at a piece's height.
+    double drop = robotToCamera.getZ() - VisionConstants.kGamePieceHeight.in(Meters);
+    Translation3d robotToPiece = robotToCamera.getTranslation()
+        .plus(sightLineOnRobot.times(drop / -sightLineOnRobot.getZ()));
 
-    // Camera frame -> robot frame -> field frame, one rotation at a time.
-    Translation2d robotToPiece = cameraToPiece
-        .rotateBy(robotToCamera.getRotation().toRotation2d())
-        .plus(robotToCamera.getTranslation().toTranslation2d());
-
-    return Optional.of(robot.getTranslation().plus(robotToPiece.rotateBy(robot.getRotation())));
+    // Robot frame -> field frame: turn by the robot's heading, add its position.
+    return Optional.of(robot.getTranslation()
+        .plus(robotToPiece.toTranslation2d().rotateBy(robot.getRotation())));
   }
 }
 ```
 
+Now build the world and the detector in `Robot`. The world has to exist before
+the arm, which needs it, and the detector needs `localizer`.
+
+**In `Robot.java`, add these fields just above `elevator`, and change the
+`arm` line below them:**
+
+```java
+  // The simulated world: where the robot really is (only drivetrain knows) and
+  // where the game pieces lie. The intake and the detection camera share it, so
+  // they agree about what's on the field. On a real robot nothing reads it.
+  public final SimulatedField simulatedField = new SimulatedField(drivetrain::getSimulatedPose);
+  // Finds game pieces with its own camera and works out where they are, which
+  // needs the estimate — localizer is a finished object by now, above.
+  public final GamePieceDetector pieceDetector =
+      new GamePieceDetector(localizer::getPose, simulatedField);
+
+  public final Elevator elevator = new Elevator();
+  // Arm reads elevator.getCarriage() in its constructor, so elevator must be
+  // a finished object first — it already is, above. In simulation its intake
+  // also reaches into the simulated world.
+  public final Arm arm = new Arm(elevator, simulatedField);
+```
+
+**Add the imports:**
+
+```java
+import first.robot.subsystems.GamePieceDetector;
+import first.robot.subsystems.SimulatedField;
+```
+
 ---
 
-## 6. Driving to something you only just learned about
+## 9. Driving to something you only just learned about
 
 Now a problem that's been waiting since Lesson 26.
 
-Every command you've bound to a button so far was built once, when the robot
-was switched on — `Autos.driveToScoringPose(drivetrain, localizer)` reads a
-constant that already existed at boot. `bestPiece()` doesn't exist yet at
-boot. Nobody has seen anything.
+Every command you've bound to a button so far was built when the opmode was
+built: `Autos.driveToScoringPose(...)` aims at a constant that existed before
+the robot was switched on. A piece's position doesn't exist yet when the
+opmode is built. Nobody has seen anything.
 
 *Nothing to add — this is the version we're about to reject:*
 
 ```java
-    // Built at startup, when the camera has never seen anything.
-    robot.driverController.rightBumper().whileTrue(
-        drivetrain.driveToPose(detector.bestPiece().orElseThrow(), localizer::getPose));
+    // Built with the opmode, before the camera has seen anything.
+    robot.driverController.rightBumper().whileTrue(Autos.fetchPieceAt(
+        robot.pieceDetector.bestPiece().orElseThrow()));
 ```
 
-That throws the instant the robot boots, because `bestPiece()` is empty
-before anyone has pressed anything. Even patched to tolerate emptiness, the
-target would be frozen at whatever `bestPiece()` returned the moment
-`RobotTeleop`'s constructor ran — which is always nothing, because the
-constructor runs before the match starts.
+That throws as soon as you select the opmode, because `bestPiece()` is empty
+then. Patch it to tolerate empty, and the target is still frozen at whatever
+`bestPiece()` said at that moment, which is always nothing.
 
-**`Command.requiring(...).executing(...)` is the fix.** `requiring` declares
-the Mechanisms the eventual command will need — it has to be declared up
-front, because the command doesn't exist yet for the scheduler to work it out
-from. `executing` takes the coroutine body, and that body isn't run until the
-command is actually scheduled — which is the first moment a real detection
-exists to build a target from.
+**`Command.requiring(...).executing(...)` fixes it.** `executing` takes a
+coroutine body, like `run` does, and the body runs when the command *starts*,
+so that's where it looks for a piece. Inside, it builds the drive commands it
+needs and awaits them. Because those commands don't exist until then, the
+scheduler can't read their requirements off them in advance, so `requiring`
+says up front which mechanisms the whole thing will need.
+<!-- claim: commandsv3.requiring-executing -->
 
-**Add to `Autos.java`:**
+You'll also need somewhere to stop. Not on the piece: the intake is at the
+front, so by the time the middle of the robot reached the piece, the piece
+would be under the frame where the intake can't reach. Stop a little short,
+with the piece just in front of the bumper.
+
+**Add to `PathConstants` in `Constants.java`, above `kHandoffDistance`:**
+
+```java
+    /**
+     * Going after a game piece, stop with it this far in front of the bumper,
+     * inside the intake's reach, rather than on top of it.
+     */
+    public static final Distance kPickupStandoff = Centimeters.of(15);
+```
+
+**Add to `Autos.java`, above `makePathBuilder`:**
 
 ```java
   /**
-   * Where to stand to collect a piece: at the piece, facing the way we came, so
-   * the intake gets there first.
+   * Where to stand to collect a piece: facing it from where we are now, the
+   * bumper just short of it, so the piece ends up inside the intake's reach.
+   * Not on top of it: by the time the robot's middle got there, the piece
+   * would be under the frame, where the intake can't reach.
    */
   private static Pose2d collectPose(Pose2d robot, Translation2d piece) {
-    return new Pose2d(piece, piece.minus(robot.getTranslation()).getAngle());
+    Rotation2d facing = piece.minus(robot.getTranslation()).getAngle()
+        .orElse(robot.getRotation()); // already on it: keep facing the way we are
+    double backOff = DriveConstants.kHalfLength + PathConstants.kPickupStandoff.in(Meters);
+    return new Pose2d(piece.minus(new Translation2d(backOff, facing)), facing);
   }
 
   /**
-   * Go and get whatever the camera can see right now, running the intake on
-   * the way.
+   * Go and get the nearest piece the camera can see right now, running the
+   * intake on the way.
    *
-   * <p>The approach pose can't be picked at startup, because at startup
-   * nobody has seen anything — {@code requiring(...).executing(...)} builds
-   * the actual drive command from inside its own body, the moment it starts,
-   * which is the first time a detection exists to build it from. Declaring
-   * the requirement up front is the price: the command doesn't exist yet, so
-   * the scheduler can't work it out on its own.
+   * <p>Where to go can't be worked out when this is built, because then nobody
+   * has seen anything. The body runs when the command starts, so that's where
+   * it looks. Since the drive commands inside are only made then, the
+   * requirement is declared up front: the scheduler can't read it off a command
+   * that doesn't exist yet.
    */
   public static Command fetchPiece(
       Drivetrain drivetrain, Localizer localizer, GamePieceDetector detector,
@@ -702,14 +1066,14 @@ exists to build a target from.
         .executing(coroutine -> {
           Optional<Translation2d> piece = detector.bestPiece();
           if (piece.isEmpty()) {
-            return; // saw nothing — undramatic: the intake still deploys, the robot doesn't move
+            return; // saw nothing: the robot doesn't move
           }
-          // Legality is Superstructure's call, not this method's — if a
-          // request to intake isn't allowed right now, it's silently
-          // refused exactly like any other button-bound request would be.
+          // Whether the intake may run is the superstructure's call, the same
+          // guarded request the intake button makes.
           coroutine.await(superstructure.requestIntake());
-          coroutine.await(drivetrain.driveToPose(
-              collectPose(localizer.getPose(), piece.get()), localizer::getPose));
+          Pose2d target = collectPose(localizer.getPose(), piece.get());
+          coroutine.await(drivetrain.travelToward(target, localizer::getPose));
+          coroutine.await(drivetrain.approach(target, localizer::getPose));
         })
         .named("Fetch Piece");
   }
@@ -720,195 +1084,152 @@ exists to build a target from.
 ```java
 import java.util.Optional;
 
-import org.wpilib.math.geometry.Pose2d;
+import org.wpilib.math.geometry.Rotation2d;
 import org.wpilib.math.geometry.Translation2d;
 
-import first.robot.subsystems.GamePieceDetector;
-import first.robot.subsystems.Superstructure;
-```
-
-The empty-piece branch is deliberately undramatic — press the button facing
-an empty corner and the request goes out, `canGoTo` might grant it, the arm
-swings down, and the robot simply doesn't move. Nothing throws.
-
-`superstructure.requestIntake()` is worth pausing on, because it's the
-payoff of Lesson 24 already existing: this method doesn't touch the arm or
-elevator directly at all. It asks Superstructure to change state, the same
-guarded request any button uses, and the actual arm-and-roller motion is
-already wired to fire the instant `m_state` becomes `INTAKING` — from
-`RobotTeleop`'s `inState(INTAKING).whileTrue(intakeMotion())` binding, built
-in Lesson 24. `fetchPiece` only ever has to require `Drivetrain`, because the
-intake half of the job isn't its job at all.
-
-**Add the field to `Robot.java`, right after `localizer`:**
-
-```java
-  // Same trick as the cameras below: it needs localizer, which is already a
-  // finished object by the time this line runs.
-  public final GamePieceDetector pieceDetector = new GamePieceDetector(localizer::getPose);
-```
-
-**Add the import:**
-
-```java
+import first.robot.Constants.DriveConstants;
 import first.robot.subsystems.GamePieceDetector;
 ```
 
-**Add the binding in `RobotTeleop.java`'s constructor:**
+`new Translation2d(backOff, facing)` is a translation given as a length and a
+direction instead of x and y. Taking it away from the piece steps back along
+the line the robot is coming in on.
+
+`superstructure.requestIntake()` is Lesson 24 paying off. `fetchPiece` never
+touches the arm or the roller. It asks the superstructure to change state, the
+same guarded request the intake button makes, and Lesson 24's bindings in
+`Robot` run the intake motion the moment the state becomes `INTAKING`. So
+`fetchPiece` only requires the drivetrain: the intake half of the job isn't
+its job. If the superstructure says no, because the elevator hasn't homed
+say, the robot still drives over and simply doesn't pick anything up.
+
+The two drive stages are Lesson 26's, unchanged. They take any pose, and
+nothing about them cares that this one was worked out a moment ago from a
+camera.
+
+**Add the binding in `RobotTeleop.java`'s constructor, below the left
+bumper's:**
 
 ```java
-    // Hold the right bumper to go and get a game piece — wherever it is, if
-    // the camera can see one at the moment you press it.
+    // Hold the right bumper to go and get a game piece: the nearest one the
+    // camera can see at the moment you press it.
     robot.driverController.rightBumper().whileTrue(Autos.fetchPiece(
         robot.drivetrain, robot.localizer, robot.pieceDetector, robot.superstructure));
 ```
 
----
-
-## 7. What "seeing it" actually means, tick to tick
-
-`Command.requiring(...).executing(...)` takes a snapshot. The moment you
-press the button, the robot decides where the piece is and commits to
-driving there. From then on it's driving to a *memory*.
-
-How stale can that memory get? This is the part where it would be easy to
-hand you a table of made-up numbers that look like real hardware, and that
-would be dishonest. Here's what's actually true of this simulated camera,
-measured, not guessed:
-
-**The simulated detection itself is close to exact.** Every distance from
-1 m to 4 m came back within a few millimetres of the piece's real position —
-because this simulated camera projects the piece's exact 3D model onto the
-image and reads the box back off, with no lens distortion, no pixel
-quantization noise, and no mounting slop. A real camera and a real trained
-model have all three. **Don't take this simulator's accuracy as a promise
-about real hardware — it's a property of a clean simulated bounding box, not
-of the technique.**
-
-**What *is* real, and worth watching, is the flicker.** This camera runs at
-20 frames a second inside a scheduler ticking at 50. Watch
-`ObjectDetection/HasTarget` on the dashboard while the robot sits still
-facing a piece: it doesn't hold `true`. It's `true` on roughly two ticks out
-of every five and `false` the rest of the time, because most ticks land
-between camera frames. That's not a bug and it never mattered before now,
-because nothing was making a one-time decision based on it. `fetchPiece`
-does. The moment you press the button, whatever `bestPiece()` returns *right
-then* is what gets built into a target — a `false` tick a tenth of a second
-later doesn't call the drive back, because the drive was never watching.
-
-That's the real version of the question the old numbers would have been
-gesturing at: **a decision made from sensor data has a shelf life, and the
-question isn't "how noisy was the reading" so much as "how have things
-changed since the reading was taken."** Three honest options, same as ever:
-
-**Commit.** What the code above does. Simple, predictable, fine when the
-intake is wide and pieces don't move much. It fails silently — the robot
-drives confidently to nothing if the piece was moved or the reading was
-wrong.
-
-**Abort.** Give up if the piece hasn't been seen for a few tenths of a
-second, and let the driver try again. Honest, and it turns a silent failure
-into an obvious one — though the flicker above means you'd need to debounce
-"hasn't been seen," or a normal camera frame gap looks identical to the
-piece actually being gone.
-
-**Look again on the way.** Drive most of the distance using the snapshot,
-then re-derive the target from a fresh detection once close. Lesson 26
-already split driving into a coarse stage and a fine one; the seam to do
-this at is sitting right there.
-
-The code ships the simple version because it's the one you can read. Try It
-3 builds the second one.
+`whileTrue` builds the command once, here, but each press *starts* it again,
+and every start runs the body afresh, so every press looks for the nearest
+piece at that moment. Let go and the drive stops, like the left bumper's.
 
 ---
 
-## 8. Run it
+## 10. Run it
 
-Run the robot in simulation. Drive around and watch `ObjectDetection/Pieces` on
-the field view — markers should sit on top of the three fixed positions from
-`kSimGamePiecePositions`, flickering in and out as the camera's frame rate
-and the scheduler's tick rate drift in and out of phase.
+Run the robot in simulation, pick **Teleoperated** and **RobotTeleop**,
+enable, and home the elevator with **Back** (**B**). The robot starts at
+(3, 3) facing along the field, with a piece about 1.5 m ahead.
 
-Then drive near one of the pieces and hold the right bumper. The arm drops,
-the roller spins, and the robot drives itself onto the piece.
+Open AdvantageScope's **2D Field**, drag **AdvantageKit → RealOutputs →
+ObjectDetection → Pieces** into its **Poses**, and drag **AdvantageKit →
+RealOutputs → Sim → GamePieces** in beside it. The detected pieces should sit
+on the true ones: within about a centimetre and a half anywhere out to the
+4 m the simulated camera can see. <!-- claim: l34.detection-accuracy -->
+Farther pieces, and everything behind the robot, aren't detected at all.
+<!-- claim: l34.sim-max-range -->
 
-Things worth doing deliberately:
+Then hold the **right bumper** (**,** on the keyboard). The arm drops, the
+roller starts, and the robot drives itself onto the piece; the beam break
+trips about one and a half seconds after you press. <!-- claim: l34.fetch-time -->
+The piece disappears from both lists at once, because there's only one list.
 
-- **Press the bumper facing an empty part of the field.** The intake
-  deploys, nothing moves, nothing breaks.
-- **Watch `ObjectDetection/HasTarget` flicker while the robot sits
-  still.** That's section 7, live — and it's exactly why `fetchPiece`
-  commits once instead of continuously re-checking.
-- **Set `kGamePieceClassId` to 1 and try again.** No error, no warning, no
-  detections — exactly the failure mode from section 2. Put it back.
+Things worth doing on purpose:
+
+- **Press the bumper facing an empty part of the field.** Nothing moves, and
+  nothing breaks.
+- **Set the shelf life to 0.** In SimGUI's **NetworkTables View**, under
+  **Transitory Values → Tunables → ObjectDetection**, set **ShelfLife** to 0
+  and watch `ObjectDetection/HasTarget`: with the robot sitting still in front
+  of a piece, it's true on about two ticks in five.
+  <!-- claim: l34.shelf-life-zero-flicker --> That's section 8, live. Put it
+  back to 0.25.
+- **Set `kGamePieceClassId` to 1 and run again.** No error, no warning, no
+  pieces. The detections are still there, under **AdvantageKit →
+  ObjectDetection → Detections**, with class 0: the readings are fine, and
+  the code's idea of what they mean is wrong. Put it back.
+- **Replay it.** Record a run, then replay it the way Lesson 13 taught, with
+  `kMinConfidence` in `Constants` raised to 0.95. Every piece vanishes from
+  the replay's `ObjectDetection/Pieces`, because the simulated pieces report a
+  confidence of 0.9. That only works because the IO records every detection.
 
 ---
 
 ## Try it
 
 1. **Change the selection rule.** Make `bestPiece` prefer the most *centred*
-   piece — smallest absolute yaw — instead of the nearest. Which one gets
-   more pieces per fifteen seconds is a real question with a real answer,
-   and you can measure it.
-2. **Find the confidence floor — on the model, not the constant.** In this
-   sim, every fake piece reports confidence `1.0`, so raising or lowering
-   `kMinConfidence` won't visibly change anything here — that constant only
-   matters against a real, imperfect model. Instead, change the `1.0f` in
-   `ObjectDetectionIOPhotonVisionSim`'s `VisionTargetSim` construction to
-   something below `kMinConfidence` and watch the piece vanish from
-   `ObjectDetection/Pieces` even though it's sitting right there. That's the
-   filter doing exactly what it's for.
-3. **Look again on the way in.** Split `fetchPiece` so the last stretch
-   re-derives the target from a fresh detection rather than the snapshot.
-   You'll have to decide what to do when the piece isn't visible at that
-   exact tick — which, per section 7's flicker, is going to happen whether
-   the piece moved or not.
-4. **Make failure loud.** Add a state to `SuperstructureState` — or a
-   separate boolean Leds already knows how to read — that lights up while
-   `fetchPiece` is committed to a target it can no longer see.
-5. **Reject the impossible.** A detection outside the field boundary is
-   wrong no matter how confident the model is. Add that filter and decide
-   where it belongs — the IO layer, or the detector.
-6. **Test the empty field.** `GamePieceDetector` is supposed to find
-   nothing when there's nothing to find. Write the JUnit test Lesson 31
-   taught you to write: build one with an empty field and assert its
-   target comes back empty — the same claim this lesson checked by hand.
+   piece, the one needing the least turning, instead of the nearest. Which
+   picks up more pieces in fifteen seconds is a real question you can measure.
+2. **Find the confidence floor in the model, not in the constant.** Every
+   simulated piece reports 0.9, so the floor never bites here. Change the
+   `0.9f` in `ObjectDetectionIOPhotonVisionSim` to something below 0.5 and
+   watch the pieces vanish while they sit right in front of the camera. Then
+   find it the other way round, by changing **MinConfidence** while the robot
+   runs.
+3. **Look again on the way in.** `fetchPiece` decides once, when it starts,
+   and drives to that spot no matter what. Split it so that, after the first
+   stage, it asks `bestPiece()` again and aims the approach at what it sees
+   then. Decide what to do if nothing is visible at that moment.
+4. **Make a lost target loud.** Add an `Alert`, or a `Leds` pattern, that's on
+   while `fetchPiece` is driving to a piece the camera can no longer see.
+5. **Reject the impossible.** A detection outside the field is wrong however
+   confident the model is. Add that filter, and decide where it belongs: the
+   IO layer, or the detector. (Section 3 has an opinion.)
+6. **Use the pose when the frame was taken.** A real camera's frame is a few
+   hundredths of a second old by the time it arrives, and a robot driving at
+   3 m/s moves several centimetres in that time. Each `PhotonPipelineResult`
+   has `getTimestampSeconds()`; find out how to ask the pose estimator where
+   the robot was then, and use that instead of the pose now.
+7. **Test the empty field.** Write the JUnit test Lesson 31 taught you: build
+   a `GamePieceDetector` in simulation with every piece cleared from its
+   `SimulatedField`, run the scheduler for a second, and assert that
+   `bestPiece()` comes back empty.
 
 ---
 
 ## What you learned
 
-The robot can now be told "go get that" by something other than a person.
+The robot can now be told "go and get that" by something other than a person.
 
-**A detection is an angle, not a place.** The camera reports where something
-sits in its own view and nothing more. Turning that into a point on the
-field takes an assumption about the world — that the piece is on the floor —
-and knowledge of where the robot is. Neither comes from the camera, and
-that's why this lesson needed Lesson 14's pose estimator as much as it
-needed a vision pipeline.
+**A detection is a direction, not a place.** The camera reports where something
+sits in its picture and nothing more. Turning that into a point on the field
+takes one assumption about the world, that the piece is on the floor, and one
+thing the camera doesn't know, where the robot is. Neither comes from the
+camera, which is why this lesson needed Lesson 14's pose estimator as much as
+it needed a camera.
 
-**IO layers report readings, not conclusions.** It would have been easier to
-have the IO hand back field positions. Logging the raw angles instead means
-the sensor reading stays honest no matter what the localization code around
-it does later — the same argument Lesson 15 made about tags, applied to
-something that moves.
+**The easy maths and the right maths agree only straight ahead.** The triangle
+is the idea; following the line of sight down to the floor is the method, and
+it's the same `rotateBy` you already know, in three dimensions.
 
-**Some commands can't be built in advance.** Everything up to now was
-assembled at startup, because everything up to now was known at startup.
-`Command.requiring(...).executing(...)` is the escape hatch for the moment
-that stops being true, and the price is declaring the requirement yourself,
-since the scheduler can't read it off a command that doesn't exist yet.
+**IO layers record readings, not conclusions.** Every detection, as the camera
+reported it, goes into the log, and every decision made from them, the class,
+the confidence floor, the shelf life, the position, can be replayed and
+changed.
 
-And the one worth carrying past this lesson: **a decision made from sensor
-data has a shelf life.** This particular simulated camera happens to be
-almost perfectly accurate, which is a fact about the simulator, not a promise
-about your robot. What's real in every case — sim or hardware — is that
-`fetchPiece` commits once and doesn't look back, and knowing that is what
-separates an auto that works in the pit from one that works on the field.
+**Some commands can't be built in advance.** Until now everything was put
+together when the opmode was built, because everything was known then.
+`Command.requiring(...).executing(...)` is for the moment that stops being
+true, and the price is naming the requirements yourself.
 
-That's the end of this track. You started with one motor that spun while
-you held a button. The robot you're leaving with knows where it is, homes
-its own mechanisms, runs a state machine, drives paths while it works, tells
-you what's wrong before a match, and now goes after things its camera finds.
-Every piece of it is code you wrote and can explain, which is the part that
-carries over to whatever robot comes next.
+And the one worth carrying past this lesson: **a reading has a shelf life.**
+The detector keeps a sighting a quarter of a second and no longer, and
+`fetchPiece` commits to what it saw when you pressed the button and never looks
+again. Knowing how old your information is, and how much older it gets while
+you act on it, is what separates an auto that works in the pit from one that
+works on the field.
+
+That's the end of this track. You started with one motor that spun while you
+held a button. The robot you're leaving with knows where it is, homes its own
+mechanisms, runs a state machine, drives paths while it works, tells you what's
+wrong before a match, tunes itself while it runs, and now goes after things its
+camera finds. Every piece of it is code you wrote and can explain, and that's
+the part that carries over to whatever robot comes next.

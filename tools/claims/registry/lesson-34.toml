@@ -1,0 +1,102 @@
+# Numbers Lesson 34 (object detection) quotes that a library change could move.
+# Probes (not kept): Fetch34Probe (the real Robot loop, Blue 1, Teleop, home, sit 250 ticks,
+# hold the right bumper) and Sweep34Probe (disabled, the robot set down at distances and side
+# offsets from the piece at (4.5, 3.2)); CLAUDE.md, 'v3 Lesson 34 (object detection)'.
+
+[[claim]]
+id = "l34.new-frame-ticks"
+kind = "number"
+library = ["photonlib", "wpilib"]
+criticality = "C3"
+statement = "The simulated camera (20 frames a second) delivers a new frame on about two robot ticks in five."
+evidence = "Fetch34Probe: 101-102 of 251 ticks; Sweep34Probe: 60-61 of 150 ticks"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "LOOP"
+wording = "about two ticks in every five"
+unit = "fraction of ticks"
+range = [0.37, 0.43]
+measured = "0.40-0.41"
+
+[[claim]]
+id = "l34.shelf-life-zero-flicker"
+kind = "number"
+library = ["photonlib", "wpilib"]
+criticality = "C2"
+statement = "With the shelf life set to 0, HasTarget is true only on new-frame ticks: about two in five while the robot sits in front of a piece."
+evidence = "Sweep34Probe with kSightingShelfLife 0: HasTarget 60 of 150 ticks (shelf life 0.25 s: 150 of 150)"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "LOOP"
+wording = "true on about two ticks in five"
+unit = "fraction of ticks"
+range = [0.37, 0.43]
+measured = "0.40"
+
+[[claim]]
+id = "l34.detection-accuracy"
+kind = "number"
+library = ["photonlib", "wpilib"]
+criticality = "C2"
+statement = "With the robot still, the detector's field position for a piece is within about 1.5 cm of the true piece anywhere out to the simulated camera's 4 m range."
+evidence = "Sweep34Probe: straight ahead 1-4 m worst 0.19-1.48 cm; at 1-3 m with the piece 0.3-1.5 m to the side worst 0.21-1.03 cm (line-of-sight maths with the pitch conversion)"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "LOOP"
+wording = "within about a centimetre and a half anywhere out to the 4 m"
+unit = "cm"
+range = [0.0, 1.8]
+measured = "worst 1.48 cm (4 m straight ahead)"
+
+[[claim]]
+id = "l34.sim-max-range"
+kind = "number"
+library = ["photonlib"]
+criticality = "C3"
+statement = "Past kSimObjectMaxRange (4 m) the simulated camera reports no piece."
+evidence = "Sweep34Probe: 4.0 m straight ahead detected on 150 of 150 ticks, 4.5 m on 0 of 150"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "LOOP"
+wording = "Farther pieces ... aren't detected at all"
+unit = "m"
+range = [4.0, 4.5]
+measured = "seen at 4.0 m, not at 4.5 m"
+
+[[claim]]
+id = "l34.triangle-off-side-error"
+kind = "number"
+library = ["photonlib"]
+criticality = "C2"
+statement = "The straight-ahead triangle (PhotonUtils.calculateDistanceToTargetMeters with the camera tilt added to the pitch, then estimateCameraToTargetTranslation) puts a piece 2 m ahead and 1 m to the side 27 cm from where it is."
+evidence = "Sweep34Probe on the triangle version of toFieldPosition (the old Lesson 34 code): 2 m / 1 m side 27.3 cm mean, 27.6 worst; 2 m / 0.5 m 7.2 cm; 3 m / 1.5 m 38.7 cm; straight ahead under 1 cm"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "LOOP"
+wording = "27 cm"
+unit = "cm"
+range = [26.0, 28.5]
+measured = "27.3 mean, 27.6 worst"
+
+[[claim]]
+id = "l34.no-pitch-conversion-error"
+kind = "number"
+library = ["photonlib"]
+criticality = "C2"
+statement = "Without the sim IO's pitch conversion, the line-of-sight maths puts a piece 3 m ahead and 1.5 m to the side about 66 cm from where it is."
+evidence = "Sweep34Probe with the conversion removed: 3 m / 1.5 m 65.8 cm mean, 67.2 worst; 2 m / 1 m 14.0 cm; straight ahead under 1 cm"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "LOOP"
+wording = "about 66 cm"
+unit = "cm"
+range = [63.0, 69.0]
+measured = "65.8 mean, 67.2 worst"
+
+[[claim]]
+id = "l34.fetch-time"
+kind = "number"
+library = ["photonlib", "phoenix6", "wpilib", "commandsv3"]
+criticality = "C2"
+statement = "Holding the right bumper at the start pose (3, 3) after homing, the robot drives to the piece at (4.5, 3.2) and the beam break trips about 1.5 s after the press."
+evidence = "Fetch34Probe, four runs on the final code: 71-73 ticks (1.42-1.46 s); the robot is at about (3.91, 3.12) when it catches"
+measured_on = "alpha-8, PhotonLib dev-v2027.0.0-alpha-2-106-gaa1e0778"
+method = "LOOP"
+wording = "about one and a half seconds"
+unit = "s"
+range = [1.3, 1.7]
+measured = "1.42-1.46 s"

@@ -6,7 +6,7 @@ when a library changes, a test can say which lessons are affected. The plan is
 
 - `registry/<library>.toml`: claims about a library's API or behaviour, shared by many lessons
   (`wpilib`, `commandsv3`, `gradlerio`, `wpilib-tools`, `phoenix6`, `advantagekit`,
-  `limelightlib`, `bline`).
+  `limelightlib`, `bline`, `photonlib`).
 - `registry/lesson-NN.toml`: numbers that Lesson NN quotes and that a library change could move.
 - `check_claims.py`: checks the registry and the lessons' markers. It runs before every commit
   an agent makes (`tools/githooks/pre-commit`, turned on by `.claude/settings.json`).

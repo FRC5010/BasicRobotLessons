@@ -23,9 +23,4 @@ states:
     meaning: >-
       This lesson needs a design decision before it can be updated.
 
-waiting:
-  34:
-    state: library
-    note: >-
-      Its object-detection camera uses PhotonVision, and PhotonLib has no
-      release for the current alpha yet.
+waiting: {}

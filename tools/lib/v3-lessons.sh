@@ -19,7 +19,7 @@
 # vendordep year, 2027_alpha7).
 # Snapshots above it still target alpha-6 and don't compile on the current
 # base; raise this as Phase 1b migrates them (docs/lesson-plan-alpha7-upgrade.md).
-V3_ALPHA7_THROUGH=33
+V3_ALPHA7_THROUGH=34
 
 # --- vendordeps -------------------------------------------------------------
 # Pinned to WPILib's vendordep marketplace's 2027_alpha7 bucket, one
@@ -35,6 +35,16 @@ V3_ALPHA7_THROUGH=33
 V3_MARKETPLACE="https://raw.githubusercontent.com/wpilibsuite/vendor-json-repo/main/2027_alpha7"
 V3_LIMELIGHT_PIN="https://raw.githubusercontent.com/LimelightVision/limelightlib-public/717a921719f5dbaf4ce940819e2d84bdab8738b9"
 V3_BLINE_PIN="https://raw.githubusercontent.com/edanliahovetsky/BLine-Lib/d9967810725ff861767ccde5c5d84981b9defc94"
+# PhotonLib (object detection, Lesson 34) has no release for this alpha. Its
+# dev builds do, and PhotonVision serves one JSON for them that it overwrites
+# on every build, so this always gets the newest dev build. That breaks the
+# rule above on purpose (user decision, 2026-12-09): if a dev build breaks
+# Lesson 34, this is the line to look at. Every dev build's jars stay in
+# PhotonVision's snapshots repo, so writing a JSON for an older one would pin it.
+V3_PHOTONLIB_DEV="https://maven.photonvision.org/snapshots/org/photonvision/photonlib-json/1.0/photonlib-json-1.0.json"
+# Alpha-8 moved CameraServer and AprilTag out of GradleRIO into vendordeps of
+# WPILib's own, which PhotonLib requires. These are the copies at the tag.
+V3_WPILIB_TAG="https://raw.githubusercontent.com/wpilibsuite/allwpilib/v2027.0.0-alpha-8"
 # "<lesson it is first needed>|<url>". CommandsV3 is NOT listed — it ships
 # already installed in code/OpModeV3Robot/vendordeps/, and so in every
 # project made from that template.
@@ -43,6 +53,9 @@ V3_VENDORDEPS=(
   "13|$V3_MARKETPLACE/AdvantageKit-27.0.0-alpha-7.json"  # first with LoggedOpModeRobot
   "15|$V3_LIMELIGHT_PIN/LimelightLib-alpha7.json"   # 2.0.0-beta9-alpha7
   "17|$V3_BLINE_PIN/BLine-Lib-2027.json"            # 2027.0.0-beta.1
+  "34|$V3_PHOTONLIB_DEV"                            # newest dev build: NOT pinned
+  "34|$V3_WPILIB_TAG/cameraserver/CameraServer.json"  # PhotonLib requires these two
+  "34|$V3_WPILIB_TAG/apriltag/AprilTag.json"
 )
 
 # --- build.gradle -----------------------------------------------------------
