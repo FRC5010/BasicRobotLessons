@@ -68,8 +68,7 @@ from Lesson 8 on (Lesson 8's Try It #4, applied in the reference like Lesson
 `CounterClockwise_Positive`) from Lesson 7 on — applied by a small steering
 `TalonFXConfiguration` above priming, which **Lesson 12 extends rather than
 replaces** (a fresh config applied after it would reset `Inverted`;
-measured in Phoenix sim). Snapshots 16–32 and 34 carry both constants too, unverified
-until Phase 1b. The classic track keeps its Lesson 7 checklist's "only if"
+measured in Phoenix sim). Snapshots 16–34 carry both constants too. The classic track keeps its Lesson 7 checklist's "only if"
 inversion snippet — it has no update script to preserve values for.
 
 **Rolling back works too.** Asked for an earlier lesson, the script deletes
@@ -406,8 +405,8 @@ lessons one at a time, replay taught with a PowerShell `AKIT_LOG_PATH` line
 and `replayWatch`/VS Code given as other options). The conversion is
 complete through Lesson 33 (2026-10-29): every lesson 13–33 records its
 readings with `processInputs` and its decisions with `recordOutput`, and
-replays; the per-lesson notes follow this block. Only the unmigrated
-Lesson 34 is left.** AdvantageKit
+replays; the per-lesson notes follow this block. Lesson 34, migrated on
+2026-12-09, was written with it from the start.** AdvantageKit
 `v27.0.0-alpha-7` (tag 2026-10-23, built against WPILib 2027.0.0-alpha-7)
 is the first with `LoggedOpModeRobot` (added 2026-09-30); its vendordep is
 in the marketplace's `2027_alpha7` folder, pinned from Lesson 13 in
@@ -1702,6 +1701,79 @@ tool's source; two user decisions).** Commit `95d7023`; probes under
   every "type this" block matches the snapshot (the §5 `RobotUtility` file and
   its import line aside, as before).
 
+**v3 Lesson 34 (object detection) migrated on 2026-12-09, on a PhotonLib dev
+build (user request: "a dev build can be used").** Rebuilt on the Lesson 33
+state, like Lesson 29 was; the old pre-alpha-7 snapshot and text were replaced.
+User decisions the same day: **PhotonVision's moving JSON** (not a pinned copy),
+**the camera sees the arm sim's pieces** (one shared world), **filtering in the
+detector** (the IO records every detection). Probes `Fetch34Probe` and
+`Sweep34Probe`, not kept.
+
+- **PhotonLib dev builds:** no 2027 release past `v2027.0.0-alpha-2` (declares
+  `2027_alpha5`, refused). Dev builds since `4b8d9b50` (2026-11-01, "alpha 8")
+  build against `2027.0.0-alpha-8` with `wpilibYear` `2027_alpha7`; versions
+  are `dev-v2027.0.0-alpha-2-NN-gHASH` in `maven.photonvision.org/snapshots`.
+  The only dev JSON is `snapshots/org/photonvision/photonlib-json/1.0/photonlib-json-1.0.json`,
+  **overwritten on every build** (the vendorjson publication's version is fixed
+  at `1.0`). `V3_PHOTONLIB_DEV` in the lib fetches it, a deliberate exception to
+  "pin to the marketplace"; checked on `dev-v2027.0.0-alpha-2-106-gaa1e0778`
+  (2026-12-07). Its own `jsonUrl` (`/repository/internal/...`) 404s; the
+  `/repository/snapshots/` path redirects (302) to `/snapshots/`, which the lib
+  uses. To pin later, fill `photon-lib/src/generate/photonlib.json.in` with a
+  version (identical to the served file apart from line endings).
+- **It requires WPILib's `CameraServer` and `AprilTag` vendordeps** (alpha-8
+  split them out of GradleRIO). The lib pins both to `allwpilib` at the
+  `v2027.0.0-alpha-8` tag (raw GitHub). Missing one, the build stops at
+  `WPIPlugin`: "You need to install the CameraServer vendordep from WPILib!".
+  Whether VS Code offers them offline wasn't checked; the lesson installs them
+  by URL.
+- **Code shape:** `ObjectDetectionIO` (`@AutoLog`: `cameraConnected`,
+  `newFrame`, `Detection[]` records of class ID, confidence, yaw, pitch; the
+  newest unread frame only); `ObjectDetectionIOPhotonVision`;
+  `ObjectDetectionIOPhotonVisionSim` (`VisionSystemSim`, targets rebuilt every
+  tick from the shared list under the type `"pieces"`, `setMaxSightRange(4 m)`);
+  `GamePieceDetector(Supplier<Pose2d> estimate, SimulatedField)` filters by class
+  and a tunable `ObjectDetection/MinConfidence`, keeps a sighting for a tunable
+  `ObjectDetection/ShelfLife` (0.25 s) of no new frames, records `Pieces` and
+  `HasTarget`, and raises a `Disconnected` alert. **`SimulatedField`** (new, built
+  in `Robot` from `drivetrain::getSimulatedPose`) holds the pieces list
+  (`piecesOnBothHalves()` moved there from `ArmIOSim`) and the true pose;
+  `getPieces()` returns the live list, so `ArmIOSim` keeps its
+  `m_piecesOnField`/`m_robotPose` fields and only its constructor changes
+  (`Arm(Elevator, SimulatedField)`). `Autos.fetchPiece` is
+  `Command.requiring(drivetrain).executing(...)`: `bestPiece()` at start,
+  `requestIntake()`, then Lesson 26's `travelToward` and `approach` to a pose
+  `kHalfLength + PathConstants.kPickupStandoff` (15 cm) short of the piece,
+  facing it. Bound to the right bumper in `RobotTeleop`. Snapshot 33 carries
+  copies of `Constants`, `Robot`, `Autos`, `RobotTeleop`, `Arm` and `ArmIOSim`
+  to hold the markers.
+- **Driving the robot's centre onto the piece missed it**: the piece ends up
+  under the frame, out of the intake's reach box (measured: parked on it, never
+  caught). Hence the standoff.
+- **The field-position maths is a line of sight followed down to the piece's
+  height** (`Translation3d(1,0,0).rotateBy(Rotation3d(0, -pitch, -yaw))`, turned
+  by the mount rotation, scaled by drop / -z). The old `PhotonUtils` triangle
+  (tilt added to pitch) is right only straight ahead; measured off to the side:
+  7 cm (2 m ahead, 0.5 m side), 27 cm (2 m, 1 m), 39 cm (3 m, 1.5 m).
+- **PhotonVision's simulator and its real pipeline disagree on pitch** (read at
+  `aa1e0778`): `PhotonCameraSim` uses `SimCameraProperties.getPixelRot`, the
+  "naive" `atan(y / fy)`; `TargetCalculations.calculateYawPitch` uses
+  `atan(y / (fy / cos yaw))`. The sim IO converts (`tan real = tan sim × cos
+  yaw`). Without it the line-of-sight maths is 14 cm off at 2 m / 1 m and 66 cm
+  at 3 m / 1.5 m; with it, ≤ 1.03 cm everywhere measured, 1.48 cm worst straight
+  ahead at 4 m. Nothing past 4.0 m is reported (4.5 m: 0 of 150 ticks).
+- **Measured, real `Robot` loop (Blue 1, Teleop, home, then hold the right
+  bumper from the boot pose (3, 3, 0°)):** a new frame on 101–102 of 251 ticks
+  (60–61 of 150 in the sweep); `HasTarget` steady (251 of 251) with the shelf
+  life, 60 of 150 with it at 0; the beam break 71–73 ticks (1.42–1.46 s) after
+  the press, four runs, robot at about (3.91, 3.12). The camera is connected
+  from the first tick in sim. **Replay:** every robot output, `ObjectDetection/`
+  included, matched its replayed twin (only AdvantageKit's timing and `Console`
+  keys differ); the same recording replayed with `kMinConfidence` 0.95 has
+  `ReplayOutputs/ObjectDetection/Pieces` empty throughout.
+- `PhotonCameraSim` needs nothing extra in this container: the dev build's
+  natives load on linux x86-64 under `./gradlew test`.
+
 **v3 Lesson 26 (drive to pose) was redesigned on 2026-10-26 at the user's
 request: two motion-profiled stages, handing over while moving.** The old
 design ran the Lesson 11 sketch to 5 cm, then three `PIDController`s; the user
@@ -2397,7 +2469,7 @@ Making `canGoTo` let IDLE reach SCORING fails `scoringRequiresSomethingToScore`.
 - `SysIdRoutineLog` still writes through `DataLogManager.getLog()` (bytecode). A real run's `.wpilog` holds `sysid-test-state-flywheel`, `voltage-flywheel-flywheel` and `velocity-flywheel-flywheel`. Since Lesson 13's AdvantageKit that's the `WPILIB_*.wpilog`, never the `akit_*.wpilog` beside it (measured 2026-10-29), and the lesson says to open the `WPILIB_` file. Alpha-7 had no `SysIdRoutine` in `commandsv3` or `wpilibj` (only `org.wpilib.sysid.SysIdRoutineLog`), so the lesson built `commands/SysIdRoutine` itself; alpha-8 has one and that class was deleted 2026-10-31. `Flywheel` is `implements Mechanism` now, and the routine takes the `Mechanism` interface.
 - **Probe trap:** `verify-lessons-v3.sh` `rm -rf`s its sandbox every run, probe files included. Copy probes in after it, then run `./gradlew cleanTest test --tests '*Probe'` in the sandbox. Maven Central returned 429 once while resolving `junit-jupiter-params`; a retry fixed it.
 
-**Use it instead of reasoning about whether a snippet compiles.** Current state: lessons 0–33 all compile, at every intermediate stopping point, with zero warnings (34 is unmigrated). A regression is therefore a real result, not noise. Run the specific lesson you touched plus the highest one.
+**Use it instead of reasoning about whether a snippet compiles.** Current state: lessons 0–34 all compile, at every intermediate stopping point, with zero warnings. A regression is therefore a real result, not noise. Run the specific lesson you touched plus the highest one.
 
 For anything with runtime behavior — a JSON schema, a replacement for a deprecated API, a config with validation — drop a throwaway JUnit test into the sandbox's `src/test/java/` and re-run with `test`. That has caught things compiling never would.
 
@@ -2418,7 +2490,7 @@ format, the marker rules and how a number's range is set are in
 [tools/claims/README.md](tools/claims/README.md); the plan is
 [docs/lesson-plan-v3-claims-tests.md](docs/lesson-plan-v3-claims-tests.md). **Phase 0, the
 inventory, finished on 2026-11-19:** 604 claims and 995 markers across Lessons 0–33 and the setup
-and debugger asides (Lesson 34 joins when it's migrated). The plan's §5a lists what it found:
+and debugger asides (Lesson 34 joined on 2026-12-09, with its own claims). The plan's §5a lists what it found:
 the contradictions were fixed the same day, and the wordings tighter than the runs are left for
 the user.
 
@@ -3288,8 +3360,9 @@ a lesson as-is. (The two classic plan docs, `lesson-plan-16-22.md` and
   (maple-sim, PhotonVision, PathPlanner…) than the `2027_alpha7` folder has
   files for — only a JSON in the folder means a release exists. Lesson 15's simulated camera publishes real results frames to
   the NetworkTables topic a real Limelight uses, so the unmodified library
-  runs in sim. Lesson 34 is still pre-alpha-7 code awaiting Phase 1b:
-  object detection stays on PhotonVision and waits for an alpha-7 PhotonLib (user decision, 2026-10-17). A
+  runs in sim. Lesson 34 (object detection) stayed on PhotonVision (user
+  decision, 2026-10-17) and was migrated on 2026-12-09 with a PhotonLib dev
+  build (see the Lesson 34 block). A
   PhotonVision flavor of Lesson 15 may come back as an option once PhotonLib
   ships for alpha-7; the last PhotonVision version is at commit `94fe7b9`.
   Alpha-7
@@ -3362,7 +3435,7 @@ website only; the lesson files don't change.
 - **States and wording** are in
   [docs/_data/lesson_status.yml](docs/_data/lesson_status.yml); colors are
   in `custom.scss`. A lesson is "not updated yet" unless it's listed under
-  `waiting`: today that's only 34 ("waiting on a library", PhotonLib).
+  `waiting`: empty since Lesson 34 was migrated (2026-12-09).
   Edit `waiting` when a blocker appears or
   clears. Converted lessons ignore it.
 - The Pages workflow also rebuilds on changes to `tools/lib/v3-lessons.sh`,

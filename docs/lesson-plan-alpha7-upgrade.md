@@ -885,6 +885,10 @@ Measured with the real `Robot` loop (probe recipe in CLAUDE.md):
   Lesson 34 needs an install step and a pin from 34 on. It also needs to
   teach `PhotonCamera` and the simulated camera itself, because its text
   leans on a PhotonVision Lesson 15 that no longer exists.
+  **Done 2026-12-09** on a PhotonLib dev build (no release yet), through
+  PhotonVision's moving dev JSON (user decision), with WPILib's CameraServer
+  and AprilTag vendordeps; the piece list is unified in a shared
+  `SimulatedField`. Details in CLAUDE.md's Lesson 34 block.
 
 Snapshots 24–31 had their `new Arm(elevator)` line changed to Lesson 22's
 constructor on 2026-10-19 (Lesson 23's own text and snapshot are migrated);
@@ -1582,7 +1586,7 @@ number from the table; its Try It #8 "over a hundred times" holds in 8 of the 10
 no-limits runs and not in the 2 that dipped and finished), Lesson 33 and every
 other lesson. Details in CLAUDE.md's "v3 Lessons 28–32 re-measured" block.
 
-**What the AdvantageKit pass leaves: only Lesson 34.** Lessons 13–33 record
+**What the AdvantageKit pass leaves: only Lesson 34** (done 2026-12-09: rebuilt on the Lesson 33 state, so it carries all of the below). Lessons 13–33 record
 their readings with `processInputs`, their decisions with `recordOutput`,
 and replay. The `Field2d` widget, B-Line's own values and the SysId signals
 stay outside AdvantageKit on purpose, in the `WPILIB_` log.

@@ -449,3 +449,13 @@ measured_on = "alpha-8"
 method = "TEST"
 test = "tools/claims/java/claims/CommandsV3ApiTest.java"
 
+
+[[claim]]
+id = "commandsv3.requiring-executing"
+kind = "api"
+library = ["commandsv3"]
+criticality = "C1"
+statement = "Command.requiring(Mechanism, Mechanism...) returns a NeedsExecutionBuilderStage whose executing(Consumer<Coroutine>) takes the body; the body runs when the command starts, so commands it builds and awaits are made then, and the requirements are the ones named in requiring."
+evidence = "javap of commandsv3-java-2027.0.0-alpha-8 (Command.requiring, NeedsExecutionBuilderStage.executing); Lesson 34's fetchPiece in the real Robot loop (Fetch34Probe): each right-bumper press found the piece seen at that moment"
+measured_on = "alpha-8"
+method = "BYTECODE"
